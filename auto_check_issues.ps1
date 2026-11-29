@@ -16,6 +16,13 @@ $antigravityExe = "$env:LOCALAPPDATA\Programs\Antigravity\Antigravity.exe"
 
 $supabaseUrl = "https://pqvlwcqfjqrukgvwfhnh.supabase.co/rest/v1/app_suggestions?status=eq.pending&order=created_at.asc"
 $supabaseKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBxdmx3Y3FmanFydWtndndmaG5oIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI5MjQ5MzYsImV4cCI6MjA5ODUwMDkzNn0.F1AYU6R5ri3DnZEdfsHA9dTRbZXEpNdjalZWd5nfWp8"
+$logFile = Join-Path $projectDir "auto_check_log.txt"
+$notifiedFile = Join-Path $projectDir ".last_notified_issues.txt"
+
+function Write-CheckLog($msg) {
+    $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    Add-Content -Path $logFile -Value "[$ts] $msg" -Encoding UTF8 -ErrorAction SilentlyContinue
+}
 
 if ($Silent) {
     # Esperar unos segundos al iniciar Windows para asegurar conexión Wi-Fi
@@ -26,49 +33,79 @@ Write-Host "==========================================================" -Foregro
 Write-Host "  NOVAMUSIC - DETECTOR AUTOMATICO DE INCIDENCIAS Y BUZON  " -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
-# 1. Consultar GitHub Issues abiertas en AngelGuevara04/NovaMusic
 $ghIssues = @()
-try {
-    $ghUrl = "https://api.github.com/repos/$repo/issues?state=open&per_page=30"
-    $rawGh = Invoke-RestMethod -Uri $ghUrl -Headers @{ "User-Agent" = "NovaMusic-AutoUpdater" } -TimeoutSec 15
-    if ($rawGh) {
-        foreach ($item in $rawGh) {
-            if (-not $item.pull_request) {
-                $ghIssues += $item
+$novaSuggestions = @()
+$maxAttempts = if ($Silent) { 3 } else { 1 }
+
+for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+    $ghOk = $false
+    $sbOk = $false
+
+    # 1. Consultar GitHub Issues abiertas en AngelGuevara04/NovaMusic
+    $ghIssues = @()
+    try {
+        $ghUrl = "https://api.github.com/repos/$repo/issues?state=open&per_page=30"
+        $rawGh = Invoke-RestMethod -Uri $ghUrl -Headers @{ "User-Agent" = "NovaMusic-AutoUpdater" } -TimeoutSec 15
+        if ($rawGh) {
+            foreach ($item in $rawGh) {
+                if (-not $item.pull_request) {
+                    $ghIssues += $item
+                }
             }
         }
+        $ghOk = $true
+    } catch {
+        Write-Host "Aviso: No se pudo consultar GitHub Issues (intento $attempt): $_" -ForegroundColor Yellow
+        Write-CheckLog "GitHub error (intento $attempt): $_"
     }
-} catch {
-    Write-Host "Aviso: No se pudo consultar GitHub Issues: $_" -ForegroundColor Yellow
+
+    # 2. Consultar Buzon de Sugerencias en Supabase (tabla app_suggestions con status=pending)
+    $novaSuggestions = @()
+    try {
+        $headers = @{
+            "apikey" = $supabaseKey
+            "Authorization" = "Bearer $supabaseKey"
+        }
+        $rawSupa = Invoke-RestMethod -Uri $supabaseUrl -Headers $headers -TimeoutSec 15
+        if ($rawSupa) {
+            foreach ($row in $rawSupa) {
+                $msg = [string]$row.message
+                $type = [string]$row.type
+                # Excluir sugerencias que pertenecen a AppParaMiAmors
+                if ($msg -notmatch "^\[AppParaMiAmors\]" -and $type -ne "capitulo_caido") {
+                    $novaSuggestions += $row
+                }
+            }
+        }
+        $sbOk = $true
+    } catch {
+        Write-Host "Aviso: No se pudo consultar Supabase app_suggestions (intento $attempt): $_" -ForegroundColor Yellow
+        Write-CheckLog "Supabase error (intento $attempt): $_"
+    }
+
+    if ($ghOk -and $sbOk) { break }
+    if ($attempt -lt $maxAttempts) {
+        Start-Sleep -Seconds 15
+    }
 }
 
-# 2. Consultar Buzon de Sugerencias en Supabase (tabla app_suggestions con status=pending)
-$novaSuggestions = @()
-try {
-    $headers = @{
-        "apikey" = $supabaseKey
-        "Authorization" = "Bearer $supabaseKey"
-    }
-    $rawSupa = Invoke-RestMethod -Uri $supabaseUrl -Headers $headers -TimeoutSec 15
-    if ($rawSupa) {
-        foreach ($row in $rawSupa) {
-            $msg = [string]$row.message
-            $type = [string]$row.type
-            # Excluir sugerencias que pertenecen a AppParaMiAmors
-            if ($msg -notmatch "^\[AppParaMiAmors\]" -and $type -ne "capitulo_caido") {
-                $novaSuggestions += $row
-            }
-        }
-    }
-} catch {
-    Write-Host "Aviso: No se pudo consultar Supabase app_suggestions: $_" -ForegroundColor Yellow
-}
+Write-CheckLog "Revision completada: GH=$($ghIssues.Count), Supabase=$($novaSuggestions.Count)"
 
 $totalPending = $ghIssues.Count + $novaSuggestions.Count
 
 if ($totalPending -eq 0) {
+    if (Test-Path $notifiedFile) { Remove-Item $notifiedFile -Force -ErrorAction SilentlyContinue }
     Write-Host "No hay nuevas incidencias en GitHub ni sugerencias pendientes en NovaMusic." -ForegroundColor Green
     exit 0
+}
+
+$currentIds = (($ghIssues | ForEach-Object { "gh:$($_.number)" }) + ($novaSuggestions | ForEach-Object { "sb:$($_.id)" })) -join ","
+if ($Silent -and (Test-Path $notifiedFile)) {
+    $lastIds = (Get-Content $notifiedFile -Raw -ErrorAction SilentlyContinue).Trim()
+    if ($lastIds -eq $currentIds) {
+        Write-CheckLog "Mismas incidencias ya notificadas ($currentIds); omitiendo re-envio en modo silencioso."
+        exit 0
+    }
 }
 
 Write-Host "¡Se detectaron $($ghIssues.Count) incidencia(s) en GitHub y $($novaSuggestions.Count) sugerencia(s) en el buzon de NovaMusic!" -ForegroundColor Yellow
@@ -130,6 +167,8 @@ if (Test-Path $agentApi) {
         Write-Host "Creando nueva conversacion automatica en Antigravity..." -ForegroundColor Yellow
         & $agentApi new-conversation --title="[Auto-Resolucion] Sugerencias e Incidencias de NovaMusic" $promptText
     }
+    Set-Content -Path $notifiedFile -Value $currentIds -Encoding UTF8 -ErrorAction SilentlyContinue
+    Write-CheckLog "Notificacion enviada a Antigravity para: $currentIds"
     Write-Host "¡Notificacion enviada con exito a Antigravity!" -ForegroundColor Green
 } else {
     Write-Host "No se encontro agentapi.bat en $agentApi" -ForegroundColor Red

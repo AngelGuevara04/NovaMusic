@@ -17,6 +17,7 @@ class _DownloaderScreenState extends State<DownloaderScreen> {
   final TextEditingController _urlController = TextEditingController();
   late StreamSubscription _intentSubscription;
   String _selectedChip = 'Para ti';
+  String _searchSource = 'youtube'; // 'youtube' | 'audius'
 
   @override
   void initState() {
@@ -90,7 +91,12 @@ class _DownloaderScreenState extends State<DownloaderScreen> {
       if (query.startsWith('http')) {
         _startDownload(query);
       } else {
-        Provider.of<DownloaderProvider>(context, listen: false).searchYoutube(query);
+        final downloader = Provider.of<DownloaderProvider>(context, listen: false);
+        if (_searchSource == 'audius') {
+          downloader.searchAudius(query);
+        } else {
+          downloader.searchYoutube(query);
+        }
       }
     }
   }
@@ -144,8 +150,8 @@ class _DownloaderScreenState extends State<DownloaderScreen> {
                   style: const TextStyle(color: Colors.white),
                   onSubmitted: (_) => _performSearch(),
                   decoration: InputDecoration(
-                    hintText: 'Buscar canción, artista o link...',
-                    hintStyle: const TextStyle(color: Colors.white70),
+                    hintText: 'Buscar o pegar link (YouTube, Spotify, SoundCloud)...',
+                    hintStyle: const TextStyle(color: Colors.white70, fontSize: 13),
                     filled: true,
                     fillColor: const Color(0xFF2C2C2C),
                     border: OutlineInputBorder(
@@ -158,6 +164,47 @@ class _DownloaderScreenState extends State<DownloaderScreen> {
                       onPressed: _performSearch,
                     ),
                   ),
+                ),
+              ),
+
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 2.0),
+                child: Row(
+                  children: [
+                    ChoiceChip(
+                      label: const Text('YouTube'),
+                      selected: _searchSource == 'youtube',
+                      selectedColor: Colors.deepPurpleAccent,
+                      backgroundColor: const Color(0xFF232323),
+                      labelStyle: TextStyle(
+                        color: _searchSource == 'youtube' ? Colors.white : Colors.white70,
+                        fontSize: 12,
+                      ),
+                      onSelected: (_) {
+                        setState(() => _searchSource = 'youtube');
+                        if (_urlController.text.trim().isNotEmpty && !_urlController.text.trim().startsWith('http')) {
+                          _performSearch();
+                        }
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: const Text('Audius (Indie / Alternativo)'),
+                      selected: _searchSource == 'audius',
+                      selectedColor: Colors.deepPurpleAccent,
+                      backgroundColor: const Color(0xFF232323),
+                      labelStyle: TextStyle(
+                        color: _searchSource == 'audius' ? Colors.white : Colors.white70,
+                        fontSize: 12,
+                      ),
+                      onSelected: (_) {
+                        setState(() => _searchSource = 'audius');
+                        if (_urlController.text.trim().isNotEmpty && !_urlController.text.trim().startsWith('http')) {
+                          _performSearch();
+                        }
+                      },
+                    ),
+                  ],
                 ),
               ),
 
@@ -331,7 +378,78 @@ class _DownloaderScreenState extends State<DownloaderScreen> {
               Expanded(
                 child: downloader.isSearching
                     ? const Center(child: CircularProgressIndicator())
-                    : downloader.searchResults.isEmpty
+                    : _searchSource == 'audius'
+                        ? (downloader.audiusResults.isEmpty
+                            ? const Center(
+                                child: Text('Busca artistas independientes en Audius.', style: TextStyle(color: Color(0xFFCCCCCC), fontSize: 15)),
+                              )
+                            : ListView.builder(
+                                itemCount: downloader.audiusResults.length,
+                                itemBuilder: (context, index) {
+                                  final track = downloader.audiusResults[index];
+                                  final title = (track['title'] ?? 'Sin título').toString();
+                                  final userMap = track['user'] is Map ? Map<String, dynamic>.from(track['user']) : <String, dynamic>{};
+                                  final artist = (userMap['name'] ?? 'Artista Audius').toString();
+                                  final artMap = track['artwork'] is Map ? Map<String, dynamic>.from(track['artwork']) : <String, dynamic>{};
+                                  final thumb = (artMap['150x150'] ?? artMap['480x480'] ?? '').toString();
+
+                                  return ListTile(
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                                    leading: ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: thumb.isNotEmpty
+                                          ? Image.network(
+                                              thumb,
+                                              width: 55,
+                                              height: 55,
+                                              fit: BoxFit.cover,
+                                              errorBuilder: (_, __, ___) => Container(
+                                                width: 55,
+                                                height: 55,
+                                                color: const Color(0xFF2C2C2C),
+                                                child: const Icon(Icons.music_note, color: Colors.white54),
+                                              ),
+                                            )
+                                          : Container(
+                                              width: 55,
+                                              height: 55,
+                                              color: const Color(0xFF2C2C2C),
+                                              child: const Icon(Icons.music_note, color: Colors.white54),
+                                            ),
+                                    ),
+                                    title: Text(
+                                      title,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                                    ),
+                                    subtitle: Text(
+                                      '$artist • Audius',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
+                                    ),
+                                    trailing: IconButton(
+                                      icon: const Icon(Icons.download_for_offline, color: Colors.deepPurpleAccent, size: 30),
+                                      onPressed: () {
+                                        downloader.downloadAudiusTrack(
+                                          track,
+                                          onSuccess: () {
+                                            Provider.of<AudioProvider>(context, listen: false).fetchSongs();
+                                          },
+                                        );
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text('Descargando "$title" desde Audius...'),
+                                            duration: const Duration(seconds: 2),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  );
+                                },
+                              ))
+                        : downloader.searchResults.isEmpty
                         ? const Center(
                             child: Text('Busca tu música favorita para descargarla.', style: TextStyle(color: Color(0xFFCCCCCC), fontSize: 15)),
                           )

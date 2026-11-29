@@ -1,0 +1,2 @@
+﻿[2026-11-29 11:11:05] Revision completada: GH=0, Supabase=1
+[2026-11-29 11:11:22] Notificacion enviada a Antigravity para: sb:c39c4a54-454e-48e0-bc7f-aba9a8be0dc2

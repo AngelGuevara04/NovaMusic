@@ -45,6 +45,8 @@ class DownloaderProvider extends ChangeNotifier {
   final YoutubeExplode _yt = YoutubeExplode();
   final List<DownloadTask> _activeDownloads = [];
   final Set<String> _downloadingCloudNormKeys = {};
+  List<Map<String, dynamic>> _audiusResults = [];
+  List<Map<String, dynamic>> get audiusResults => _audiusResults;
 
   bool _isBatchDownloadingCloud = false;
   bool _cancelBatchRequested = false;
@@ -437,6 +439,203 @@ class DownloaderProvider extends ChangeNotifier {
     await searchYoutube("$artist canciones");
   }
 
+  Future<Map<String, String>?> _resolveSpotifyMetadata(String spotifyUrl) async {
+    try {
+      String title = '';
+      String artist = '';
+
+      final oembedUri = Uri.parse('https://open.spotify.com/oembed').replace(
+        queryParameters: {'url': spotifyUrl},
+      );
+      final oembedRes = await http.get(oembedUri).timeout(const Duration(seconds: 8));
+      if (oembedRes.statusCode == 200) {
+        final data = jsonDecode(oembedRes.body);
+        if (data is Map) {
+          title = (data['title'] ?? '').toString().trim();
+        }
+      }
+
+      try {
+        final pageRes = await http.get(
+          Uri.parse(spotifyUrl),
+          headers: {'User-Agent': 'Mozilla/5.0'},
+        ).timeout(const Duration(seconds: 6));
+        if (pageRes.statusCode == 200) {
+          final descMatch = RegExp(
+            r'<meta\s+property="og:description"\s+content="([^"]+)"',
+            caseSensitive: false,
+          ).firstMatch(pageRes.body);
+          if (descMatch != null) {
+            final desc = descMatch.group(1) ?? '';
+            final parts = desc.split('·');
+            if (parts.isNotEmpty && parts.first.trim().isNotEmpty) {
+              artist = parts.first.trim();
+            }
+          }
+          if (title.isEmpty) {
+            final titleMatch = RegExp(
+              r'<meta\s+property="og:title"\s+content="([^"]+)"',
+              caseSensitive: false,
+            ).firstMatch(pageRes.body);
+            if (titleMatch != null) {
+              title = (titleMatch.group(1) ?? '').trim();
+            }
+          }
+        }
+      } catch (_) {}
+
+      if (title.isNotEmpty) {
+        return {'title': title, 'artist': artist};
+      }
+    } catch (e) {
+      print('Spotify metadata error: $e');
+    }
+    return null;
+  }
+
+  Future<void> searchAudius(String query) async {
+    if (query.trim().isEmpty) return;
+    _isSearching = true;
+    notifyListeners();
+    try {
+      final uri = Uri.parse('https://discoveryprovider.audius.co/v1/tracks/search').replace(
+        queryParameters: {'query': query.trim(), 'app_name': 'NovaMusic'},
+      );
+      final res = await http.get(uri).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map && decoded['data'] is List) {
+          _audiusResults = (decoded['data'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .take(20)
+              .toList();
+        } else {
+          _audiusResults = [];
+        }
+      } else {
+        _audiusResults = [];
+      }
+    } catch (e) {
+      print('Error searching Audius: $e');
+      _audiusResults = [];
+    } finally {
+      _isSearching = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> downloadAudiusTrack(
+    Map<String, dynamic> track, {
+    required Function() onSuccess,
+  }) async {
+    final trackId = (track['id'] ?? '').toString().trim();
+    final title = (track['title'] ?? 'Audio Audius').toString().trim();
+    final userMap = track['user'] is Map ? Map<String, dynamic>.from(track['user']) : <String, dynamic>{};
+    final artist = (userMap['name'] ?? '').toString().trim();
+    if (trackId.isEmpty) return;
+
+    final streamUrl = 'https://discoveryprovider.audius.co/v1/tracks/$trackId/stream?app_name=NovaMusic';
+    final task = DownloadTask(
+      url: streamUrl,
+      preferredTitle: title,
+      preferredArtist: artist.isNotEmpty ? artist : null,
+      normKey: normalizeKey(title),
+    );
+    _activeDownloads.insert(0, task);
+    notifyListeners();
+
+    if (!kIsWeb && Platform.isAndroid) {
+      _showProgressNotification(task, 0, 'Descargando desde Audius...');
+    }
+
+    if (kIsWeb) {
+      await _downloadOnWebOrPc(task, onSuccess);
+      return;
+    }
+
+    try {
+      await _downloadDirectHttpAudio(task, streamUrl, onSuccess);
+    } catch (e) {
+      task.status = 'Error descargando desde Audius.';
+      task.hasError = true;
+      task.isDownloading = false;
+      notifyListeners();
+      if (!kIsWeb && Platform.isAndroid) {
+        _showErrorNotification(task);
+      }
+    }
+  }
+
+  Future<void> _downloadDirectHttpAudio(
+    DownloadTask task,
+    String streamUrl,
+    Function() onSuccess,
+  ) async {
+    task.status = 'Descargando audio...';
+    task.progress = 0.2;
+    notifyListeners();
+
+    final tempDir = await getTemporaryDirectory();
+    final tempAudioFile = File('${tempDir.path}/${task.id}_direct.mp3');
+    final client = http.Client();
+    try {
+      final request = http.Request('GET', Uri.parse(streamUrl));
+      final response = await client.send(request).timeout(const Duration(seconds: 25));
+      if (response.statusCode < 200 || response.statusCode >= 400) {
+        throw Exception('HTTP ${response.statusCode}');
+      }
+      final totalBytes = response.contentLength ?? 0;
+      var receivedBytes = 0;
+      final sink = tempAudioFile.openWrite();
+      await for (final chunk in response.stream) {
+        receivedBytes += chunk.length;
+        sink.add(chunk);
+        if (totalBytes > 0) {
+          task.progress = (receivedBytes / totalBytes).clamp(0.0, 0.95);
+          notifyListeners();
+        }
+      }
+      await sink.close();
+      final displayTitle = (task.preferredTitle != null && task.preferredTitle!.isNotEmpty)
+          ? task.preferredTitle!
+          : task.title;
+      final safeName = '${displayTitle.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')}.mp3';
+      await _autoSaveToDownloads(task, tempAudioFile.path, safeName, onSuccess);
+    } finally {
+      client.close();
+      if (await tempAudioFile.exists()) {
+        await tempAudioFile.delete().catchError((_) => tempAudioFile);
+      }
+    }
+  }
+
+  Future<void> _downloadFromAudiusFallback(DownloadTask task, Function() onSuccess) async {
+    final q = (task.preferredTitle != null && task.preferredTitle!.isNotEmpty)
+        ? '${task.preferredArtist ?? ''} ${task.preferredTitle}'.trim()
+        : task.url.trim();
+    if (q.isEmpty || q.startsWith('http')) {
+      throw Exception('Sin consulta válida para Audius');
+    }
+    final uri = Uri.parse('https://discoveryprovider.audius.co/v1/tracks/search').replace(
+      queryParameters: {'query': q, 'app_name': 'NovaMusic'},
+    );
+    final res = await http.get(uri).timeout(const Duration(seconds: 10));
+    if (res.statusCode != 200) throw Exception('Audius ${res.statusCode}');
+    final decoded = jsonDecode(res.body);
+    final list = (decoded is Map && decoded['data'] is List) ? decoded['data'] as List : [];
+    if (list.isEmpty) throw Exception('Sin resultados en Audius');
+
+    final first = Map<String, dynamic>.from(list.first as Map);
+    final trackId = (first['id'] ?? '').toString().trim();
+    if (trackId.isEmpty) throw Exception('Track ID vacío en Audius');
+    if (task.preferredTitle == null || task.preferredTitle!.isEmpty) {
+      task.preferredTitle = (first['title'] ?? '').toString().trim();
+    }
+    final streamUrl = 'https://discoveryprovider.audius.co/v1/tracks/$trackId/stream?app_name=NovaMusic';
+    await _downloadDirectHttpAudio(task, streamUrl, onSuccess);
+  }
+
   Future<void> startDownload(
     String url, {
     required Function() onSuccess,
@@ -445,6 +644,18 @@ class DownloaderProvider extends ChangeNotifier {
     String? preferredYoutubeId,
   }) async {
     if (url.isEmpty) return;
+
+    // Resolver enlaces de Spotify (track/album/playlist) a título + artista
+    if (url.contains('open.spotify.com')) {
+      final meta = await _resolveSpotifyMetadata(url);
+      if (meta != null && (meta['title'] ?? '').isNotEmpty) {
+        preferredTitle = meta['title'];
+        if ((meta['artist'] ?? '').isNotEmpty) {
+          preferredArtist = meta['artist'];
+        }
+        url = '${preferredArtist ?? ''} ${preferredTitle ?? ''}'.trim();
+      }
+    }
 
     // Detectar si es una playlist de YouTube
     if (!kIsWeb && (url.contains('list=') || url.contains('/playlist'))) {
@@ -613,12 +824,18 @@ class DownloaderProvider extends ChangeNotifier {
       try {
         await _downloadFallbackSearchMethod(task, onSuccess);
       } catch (fallbackError) {
-        task.status = 'Error: No se pudo descargar.';
-        task.hasError = true;
-        task.isDownloading = false;
-        notifyListeners();
-        if (!kIsWeb && Platform.isAndroid) {
-          _showErrorNotification(task);
+        try {
+          task.status = 'Buscando en plataforma alternativa (Audius)...';
+          notifyListeners();
+          await _downloadFromAudiusFallback(task, onSuccess);
+        } catch (_) {
+          task.status = 'Error: No se pudo descargar.';
+          task.hasError = true;
+          task.isDownloading = false;
+          notifyListeners();
+          if (!kIsWeb && Platform.isAndroid) {
+            _showErrorNotification(task);
+          }
         }
       }
     }
