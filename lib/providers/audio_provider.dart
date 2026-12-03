@@ -65,6 +65,7 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   int? _activeLocalSongId;
   DateTime? _activeLocalSongStartedAt;
   bool _isSwitchingTrack = false;
+  int _playRequestSeq = 0;
   Future<void> Function(List<Map<String, dynamic>> missing)? onMissingCloudSongsDetected;
   final Set<String> _autoDownloadAttemptedKeys = <String>{};
   bool _isAutoDownloadingMissing = false;
@@ -1825,7 +1826,12 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
           updateActiveDeviceInCloud();
         }
       }
-      if (state.processingState == ProcessingState.completed && !_isAutoAdvancing && !isControllingRemoteDevice) {
+      if (state.processingState == ProcessingState.completed &&
+          !_isSwitchingTrack &&
+          !_isAutoAdvancing &&
+          !_isConnectingCloudStream &&
+          !_isLoadingDiscovery &&
+          !isControllingRemoteDevice) {
         _isAutoAdvancing = true;
         Future.microtask(() async {
           try {
@@ -1891,14 +1897,20 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
             final changed = _currentIndex != matchedIdx || _currentPlayingSong?.id != matchedSong.id;
             if (changed) {
               // En Modo Inteligente: 1 Canción Local -> 1 Recomendación (pre-cargada sin silencios)
+              // SOLO disparar si la canción actual realmente llegó al final (nunca a media canción ni al inicio)
+              final bool songReachedEnd = _totalDuration > const Duration(seconds: 8)
+                  ? _currentPosition >= (_totalDuration - const Duration(seconds: 6))
+                  : (_activeLocalSongStartedAt != null &&
+                      DateTime.now().difference(_activeLocalSongStartedAt!).inSeconds >= 10);
               if (_playbackMode == 'smart_shuffle' &&
                   !_isSwitchingTrack &&
                   !_isAutoAdvancing &&
+                  !_isLoadingDiscovery &&
+                  !_isConnectingCloudStream &&
                   !isPlayingDiscoverySong &&
                   _activeLocalSongId != null &&
                   matchedSong.id != _activeLocalSongId &&
-                  (_activeLocalSongStartedAt == null ||
-                      DateTime.now().difference(_activeLocalSongStartedAt!).inSeconds >= 3)) {
+                  songReachedEnd) {
                 _activeLocalSongId = null;
                 _isAutoAdvancing = true;
                 Future.microtask(() async {
@@ -2575,7 +2587,9 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     int index, {
     Duration initialPosition = Duration.zero,
     bool keepDiscoveryState = false,
+    int? requestSeq,
   }) async {
+    final int mySeq = requestSeq ?? ++_playRequestSeq;
     try {
       if (!keepDiscoveryState && _currentDiscoverySong != null) {
         _currentDiscoverySong = null;
@@ -2676,6 +2690,10 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       }
 
       if (streamInfo == null) throw Exception("Stream no disponible");
+      if (mySeq != _playRequestSeq) {
+        _isConnectingCloudStream = false;
+        return;
+      }
 
       final contentType = streamInfo.container.name.toLowerCase() == 'mp4' ? 'audio/mp4' : 'audio/webm';
 
@@ -2686,9 +2704,18 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
         tag: mediaItem,
       );
 
-      await _audioPlayer
-          .setAudioSource(source, initialPosition: initialPosition)
-          .timeout(const Duration(seconds: 12));
+      _isSwitchingTrack = true;
+      try {
+        await _audioPlayer
+            .setAudioSource(source, initialPosition: initialPosition)
+            .timeout(const Duration(seconds: 12));
+      } finally {
+        _isSwitchingTrack = false;
+      }
+      if (mySeq != _playRequestSeq) {
+        _isConnectingCloudStream = false;
+        return;
+      }
       _currentIndex = index;
       _currentPlayingSong = song;
       _isConnectingCloudStream = false;
@@ -2735,6 +2762,8 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       return;
     }
 
+    final int mySeq = ++_playRequestSeq;
+
     // Si estaba sonando una canción recomendada y el usuario toca una canción de su lista,
     // limpiar la canción recomendada actual pero MANTENER el modo Aleatorio Inteligente si estaba activo
     if (_currentDiscoverySong != null) {
@@ -2765,7 +2794,7 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     }
 
     if (kIsWeb || isCloudSong(targetSong)) {
-      await _playCloudSong(targetSong, index, initialPosition: initialPosition);
+      await _playCloudSong(targetSong, index, initialPosition: initialPosition, requestSeq: mySeq);
       return;
     }
 
@@ -3344,6 +3373,7 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
 
   Future<void> playNextDiscoverySong() async {
     if (_isLoadingDiscovery) return;
+    final int mySeq = ++_playRequestSeq;
 
     _isDiscoveryMode = true;
     _isCurrentDiscoverySaved = false;
@@ -3388,6 +3418,12 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       if (bundle == null) {
         throw Exception('No se encontraron más recomendaciones nuevas en este intento.');
       }
+      if (mySeq != _playRequestSeq) {
+        _isLoadingDiscovery = false;
+        _discoveryStatusText = '';
+        notifyListeners();
+        return;
+      }
 
       final discSong = bundle['song'] as SongModel;
       final chosenVideo = bundle['video'] as Video;
@@ -3428,7 +3464,7 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       } else {
         _syncLockScreenControls();
         notifyListeners();
-        await _playCloudSong(discSong, -1, keepDiscoveryState: true);
+        await _playCloudSong(discSong, -1, keepDiscoveryState: true, requestSeq: mySeq);
       }
 
       // Pre-cargar en segundo plano la siguiente recomendación por si el usuario presiona "✕ Quitar"
@@ -3438,8 +3474,8 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       _isLoadingDiscovery = false;
       _discoveryStatusText = '';
       notifyListeners();
-      // Si falló la red o búsqueda, pasar sin silencio a una canción local de la lista
-      if (songs.isNotEmpty) {
+      // Si falló la red o búsqueda y no se inició otra canción, pasar sin silencio a una canción local de la lista
+      if (mySeq == _playRequestSeq && songs.isNotEmpty) {
         await playSong(Random().nextInt(songs.length), forceLocal: true);
       }
     }
