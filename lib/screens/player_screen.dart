@@ -118,7 +118,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
@@ -462,24 +462,35 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                           children: [
-                            IconButton(
-                              tooltip: 'Cambiar modo: En orden / Aleatorio / Inteligente',
-                              icon: Icon(modeIcon, color: modeColor),
-                              onPressed: () async {
-                                await audioProvider.cyclePlaybackMode();
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text('Modo: ${audioProvider.playbackModeLabel}'),
-                                    duration: const Duration(seconds: 1),
-                                  ),
-                                );
-                              },
+                            Container(
+                              decoration: BoxDecoration(
+                                color: mode != 'normal'
+                                    ? modeColor.withValues(alpha: 0.22)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(14),
+                                border: mode != 'normal'
+                                    ? Border.all(color: modeColor.withValues(alpha: 0.7))
+                                    : null,
+                              ),
+                              child: IconButton(
+                                tooltip: 'Cambiar modo: En orden / Aleatorio / Inteligente',
+                                icon: Icon(modeIcon, color: modeColor),
+                                onPressed: () async {
+                                  await audioProvider.cyclePlaybackMode();
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Modo: ${audioProvider.playbackModeLabel}'),
+                                      duration: const Duration(seconds: 1),
+                                    ),
+                                  );
+                                },
+                              ),
                             ),
                             IconButton(
                               iconSize: 40,
-                              icon: const Icon(Icons.skip_previous, color: Colors.white),
+                              icon: Icon(Icons.skip_previous, color: Theme.of(context).colorScheme.onSurface),
                               onPressed: () => audioProvider.previousSong(),
                             ),
                             Container(
@@ -488,7 +499,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 color: Theme.of(context).primaryColor,
                                 boxShadow: [
                                   BoxShadow(
-                                    color: Theme.of(context).primaryColor.withOpacity(0.4),
+                                    color: Theme.of(context).primaryColor.withValues(alpha: 0.4),
                                     blurRadius: 15,
                                     spreadRadius: 2,
                                   ),
@@ -505,35 +516,92 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             ),
                             IconButton(
                               iconSize: 40,
-                              icon: const Icon(Icons.skip_next, color: Colors.white),
+                              icon: Icon(Icons.skip_next, color: Theme.of(context).colorScheme.onSurface),
                               onPressed: () => audioProvider.nextSong(),
                             ),
-                            IconButton(
-                              icon: Icon(
-                                audioProvider.loopMode == LoopMode.one ? Icons.repeat_one : Icons.repeat,
-                                color: audioProvider.loopMode != LoopMode.off ? Theme.of(context).primaryColor : Colors.white70,
+                            Container(
+                              decoration: BoxDecoration(
+                                color: audioProvider.loopMode != LoopMode.off
+                                    ? Theme.of(context).primaryColor.withValues(alpha: 0.22)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(14),
+                                border: audioProvider.loopMode != LoopMode.off
+                                    ? Border.all(color: Theme.of(context).primaryColor.withValues(alpha: 0.7))
+                                    : null,
                               ),
-                              onPressed: () => audioProvider.toggleRepeat(),
+                              child: IconButton(
+                                icon: Icon(
+                                  audioProvider.loopMode == LoopMode.one ? Icons.repeat_one : Icons.repeat,
+                                  color: audioProvider.loopMode != LoopMode.off
+                                      ? Theme.of(context).primaryColor
+                                      : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
+                                ),
+                                onPressed: () => audioProvider.toggleRepeat(),
+                              ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 6),
-                        InkWell(
-                          borderRadius: BorderRadius.circular(14),
-                          onTap: () => audioProvider.cyclePlaybackMode(),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            child: Text(
-                              'Modo: ${audioProvider.playbackModeLabel} (toca para cambiar)',
-                              style: TextStyle(
-                                color: mode == 'smart_shuffle'
-                                    ? Colors.amberAccent
-                                    : (mode == 'shuffle_local' ? const Color(0xFFB388FF) : Colors.white54),
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            InkWell(
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: () => audioProvider.cyclePlaybackMode(),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.08),
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Text(
+                                  'Modo: ${audioProvider.playbackModeLabel}',
+                                  style: TextStyle(
+                                    color: mode == 'smart_shuffle'
+                                        ? Colors.amberAccent
+                                        : (mode == 'shuffle_local'
+                                            ? const Color(0xFFB388FF)
+                                            : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7)),
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: () {
+                                const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
+                                final curIdx = speeds.indexWhere((s) => (s - audioProvider.playbackSpeed).abs() < 0.05);
+                                final next = speeds[(curIdx + 1) % speeds.length];
+                                audioProvider.setPlaybackSpeed(next);
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: audioProvider.playbackSpeed != 1.0
+                                      ? Theme.of(context).primaryColor.withValues(alpha: 0.22)
+                                      : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.08),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: audioProvider.playbackSpeed != 1.0
+                                      ? Border.all(color: Theme.of(context).primaryColor.withValues(alpha: 0.6))
+                                      : null,
+                                ),
+                                child: Text(
+                                  '⚡ ${audioProvider.playbackSpeed.toStringAsFixed(audioProvider.playbackSpeed == 1.0 || audioProvider.playbackSpeed == 2.0 || audioProvider.playbackSpeed == 1.5 ? 1 : 2)}x',
+                                  style: TextStyle(
+                                    color: audioProvider.playbackSpeed != 1.0
+                                        ? Theme.of(context).primaryColor
+                                        : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     );

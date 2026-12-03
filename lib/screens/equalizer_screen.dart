@@ -23,7 +23,7 @@ class _EqualizerScreenState extends State<EqualizerScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         title: const Text('Ecualizador y Audio', style: TextStyle(fontWeight: FontWeight.bold)),
         backgroundColor: Colors.transparent,

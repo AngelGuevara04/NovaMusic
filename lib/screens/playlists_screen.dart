@@ -76,7 +76,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
     final playlists = audioProvider.playlists;
 
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,

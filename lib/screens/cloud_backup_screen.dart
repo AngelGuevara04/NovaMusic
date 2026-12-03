@@ -104,7 +104,7 @@ class _CloudBackupScreenState extends State<CloudBackupScreen> {
     final int missingCount = totalBackup - downloadedCount;
 
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,

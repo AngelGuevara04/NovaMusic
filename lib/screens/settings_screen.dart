@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/audio_provider.dart';
+import '../providers/theme_provider.dart';
 import '../services/updater_service.dart';
 import 'cloud_backup_screen.dart';
 import 'hidden_songs_screen.dart';
@@ -153,15 +154,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final primaryColor = Theme.of(context).primaryColor;
     final audioProvider = Provider.of<AudioProvider>(context);
+    final themeProvider = Provider.of<ThemeProvider>(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = Theme.of(context).cardColor;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
 
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
-        title: const Text(
+        title: Text(
           'Configuración',
-          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+          style: TextStyle(fontWeight: FontWeight.bold, color: onSurface),
         ),
       ),
       body: _isLoading
@@ -169,6 +174,84 @@ class _SettingsScreenState extends State<SettingsScreen> {
           : ListView(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               children: [
+                _buildSectionHeader('APARIENCIA Y ENERGÍA'),
+                Card(
+                  color: cardBg,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(Icons.palette_outlined, color: primaryColor, size: 20),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Tema de la aplicación',
+                                  style: TextStyle(color: onSurface, fontWeight: FontWeight.w600, fontSize: 15),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                for (final opt in const [
+                                  (ThemeMode.light, 'Claro', Icons.light_mode_outlined),
+                                  (ThemeMode.dark, 'Oscuro', Icons.dark_mode_outlined),
+                                  (ThemeMode.system, 'Sistema', Icons.brightness_auto_outlined),
+                                ])
+                                  Expanded(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                                      child: ChoiceChip(
+                                        avatar: Icon(
+                                          opt.$3,
+                                          size: 16,
+                                          color: themeProvider.themeMode == opt.$1
+                                              ? Colors.white
+                                              : (isDark ? Colors.white70 : Colors.black87),
+                                        ),
+                                        label: Text(opt.$2, style: const TextStyle(fontSize: 12)),
+                                        selected: themeProvider.themeMode == opt.$1,
+                                        selectedColor: primaryColor,
+                                        backgroundColor: isDark ? const Color(0xFF2A2A2A) : const Color(0xFFECEAF4),
+                                        labelStyle: TextStyle(
+                                          color: themeProvider.themeMode == opt.$1
+                                              ? Colors.white
+                                              : onSurface,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                        onSelected: (_) => themeProvider.setThemeMode(opt.$1),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                      SwitchListTile(
+                        secondary: const Icon(Icons.battery_saver_rounded, color: Colors.greenAccent),
+                        title: Text(
+                          'Modo Ahorro de Batería',
+                          style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          'Reduce sincronización en segundo plano y desactiva crossfade para gastar menos energía.',
+                          style: TextStyle(color: onSurface.withValues(alpha: 0.65), fontSize: 12),
+                        ),
+                        value: audioProvider.powerSaverMode,
+                        activeThumbColor: Colors.greenAccent,
+                        onChanged: (val) => audioProvider.setPowerSaverMode(val),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 22),
                 _buildSectionHeader('ACTUALIZACIONES DE LA APLICACIÓN'),
                 Card(
                   color: const Color(0xFF1E1E1E),

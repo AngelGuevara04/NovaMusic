@@ -11,6 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'providers/audio_provider.dart';
 import 'providers/downloader_provider.dart';
+import 'providers/theme_provider.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
 
@@ -68,6 +69,7 @@ Future<void> main() async {
       providers: [
         ChangeNotifierProvider(create: (_) => AudioProvider()),
         ChangeNotifierProvider(create: (_) => DownloaderProvider()),
+        ChangeNotifierProvider(create: (_) => ThemeProvider()),
       ],
       child: MyApp(initialUser: initialUser),
     ),
@@ -81,36 +83,17 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Premium Music Player',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        primaryColor: Colors.deepPurpleAccent,
-        scaffoldBackgroundColor: const Color(0xFF121212),
-        brightness: Brightness.dark,
-        useMaterial3: true,
-        textTheme: GoogleFonts.outfitTextTheme(Theme.of(context).textTheme).apply(
-          bodyColor: Colors.white,
-          displayColor: Colors.white,
-        ),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          iconTheme: IconThemeData(color: Colors.white),
-        ),
-        snackBarTheme: const SnackBarThemeData(
-          backgroundColor: Color(0xFF262626),
-          contentTextStyle: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
-          actionTextColor: Color(0xFFB388FF),
-          behavior: SnackBarBehavior.floating,
-        ),
-        dialogTheme: const DialogThemeData(
-          backgroundColor: Color(0xFF1E1E1E),
-          titleTextStyle: TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.bold),
-          contentTextStyle: TextStyle(color: Color(0xFFEEEEEE), fontSize: 15),
-        ),
-      ),
-      home: initialUser != null && initialUser!.isNotEmpty ? const HomeScreen() : const LoginScreen(),
+    return Consumer<ThemeProvider>(
+      builder: (context, themeProvider, _) {
+        return MaterialApp(
+          title: 'NovaMusic',
+          debugShowCheckedModeBanner: false,
+          themeMode: themeProvider.themeMode,
+          theme: ThemeProvider.buildLightTheme(context),
+          darkTheme: ThemeProvider.buildDarkTheme(context),
+          home: initialUser != null && initialUser!.isNotEmpty ? const HomeScreen() : const LoginScreen(),
+        );
+      },
     );
   }
 }

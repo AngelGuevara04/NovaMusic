@@ -369,7 +369,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
@@ -1194,16 +1194,18 @@ class MiniPlayer extends StatelessWidget {
                   height: 68,
                   margin: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF262626),
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF262626)
+                        : Colors.white,
                     borderRadius: BorderRadius.circular(34),
                     border: isRemote
-                        ? Border.all(color: Colors.greenAccent.withOpacity(0.55), width: 1.2)
+                        ? Border.all(color: Colors.greenAccent.withValues(alpha: 0.65), width: 1.4)
                         : (isDiscovery
-                            ? Border.all(color: Colors.amberAccent.withOpacity(0.5), width: 1)
-                            : null),
+                            ? Border.all(color: Colors.amberAccent.withValues(alpha: 0.6), width: 1.2)
+                            : Border.all(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.12), width: 1)),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.5),
+                        color: Colors.black.withValues(alpha: Theme.of(context).brightness == Brightness.dark ? 0.5 : 0.14),
                         blurRadius: 10,
                         offset: const Offset(0, -2),
                       ),
@@ -1232,8 +1234,8 @@ class MiniPlayer extends StatelessWidget {
                               song.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.onSurface,
                                 fontWeight: FontWeight.bold,
                                 fontSize: 14,
                               ),

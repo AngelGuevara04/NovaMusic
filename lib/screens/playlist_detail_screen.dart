@@ -87,7 +87,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
         final playlists = provider.playlists.where((p) => p.id == widget.playlistId).toList();
         if (playlists.isEmpty) {
           return Scaffold(
-            backgroundColor: const Color(0xFF121212),
+            backgroundColor: Theme.of(context).scaffoldBackgroundColor,
             appBar: AppBar(title: const Text('Lista no encontrada')),
             body: const Center(child: Text('Esta lista fue eliminada', style: TextStyle(color: Colors.white54))),
           );

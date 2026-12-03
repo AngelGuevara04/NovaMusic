@@ -120,6 +120,50 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   Map<String, Map<String, String>> _songMetadataOverrides = {};
 
   bool _isAppInBackground = false;
+  bool _powerSaverMode = false;
+  double _playbackSpeed = 1.0;
+
+  bool get powerSaverMode => _powerSaverMode;
+  double get playbackSpeed => _playbackSpeed;
+
+  Future<void> setPowerSaverMode(bool value) async {
+    _powerSaverMode = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('pref_power_saver', value);
+    if (_heartbeatTimer != null || _fastSyncTimer != null) {
+      _startHeartbeatTimer();
+    }
+    notifyListeners();
+  }
+
+  Future<void> setPlaybackSpeed(double speed) async {
+    _playbackSpeed = speed.clamp(0.5, 2.0);
+    try {
+      await _audioPlayer.setSpeed(_playbackSpeed);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> _cleanupOrphanTempFiles() async {
+    if (kIsWeb) return;
+    try {
+      final tempDir = await getTemporaryDirectory();
+      for (final entity in tempDir.listSync()) {
+        if (entity is File) {
+          final name = entity.path.split(Platform.pathSeparator).last;
+          if (name.startsWith('NovaMusic_update')) continue;
+          if (name.contains('_fb.') ||
+              name.contains('_direct.') ||
+              name.contains('_v.') ||
+              name.contains('_a.') ||
+              name.contains('_out.') ||
+              name.startsWith('discovery_')) {
+            await entity.delete().catchError((_) => entity);
+          }
+        }
+      }
+    } catch (_) {}
+  }
 
   void _setAppBackgroundState(bool hidden) {
     if (_isAppInBackground == hidden) return;
@@ -603,8 +647,12 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   void _startHeartbeatTimer() {
-    final hbSeconds = _isAppInBackground ? 30 : 15;
-    final syncSeconds = _isAppInBackground ? 10 : 2;
+    final hbSeconds = _powerSaverMode
+        ? 45
+        : (_isAppInBackground ? 30 : 15);
+    final syncSeconds = _powerSaverMode
+        ? (_isAppInBackground ? 30 : 12)
+        : (_isAppInBackground ? 10 : 2);
     _heartbeatTimer?.cancel();
     _heartbeatTimer = Timer.periodic(Duration(seconds: hbSeconds), (_) {
       registerDeviceInCloud();
@@ -1567,7 +1615,9 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     }
     JustAudioBackground.stopOnTaskRemoved = _stopMusicOnAppClose;
     _crossfadeSeconds = prefs.getInt('pref_crossfade_seconds') ?? 0;
+    _powerSaverMode = prefs.getBool('pref_power_saver') ?? false;
     _currentUsername = prefs.getString('current_username');
+    unawaited(_cleanupOrphanTempFiles());
 
     await _loadHiddenSongs();
     await _loadFavoriteSongs();
@@ -1797,8 +1847,9 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     _audioPlayer.positionStream.listen((position) {
       if (!isControllingRemoteDevice) {
         _currentPosition = position;
-        // Transición suave (Crossfade) antes de terminar la canción
+        // Transición suave (Crossfade) antes de terminar la canción (omitir si Modo Ahorro está activo)
         if (_crossfadeSeconds > 0 &&
+            !_powerSaverMode &&
             _isPlaying &&
             !_isCrossfading &&
             !_isAutoAdvancing &&
