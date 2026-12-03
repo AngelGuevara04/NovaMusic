@@ -12,6 +12,8 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileInputStream
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.os.Build
@@ -156,6 +158,79 @@ class MainActivity : AudioServiceActivity() {
                     } else {
                         result.error("INVALID_ARG", "filePath is required", null)
                     }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.ajgm1.music/audio_output").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getConnectedOutputs" -> {
+                    try {
+                        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                        val seen = HashSet<String>()
+                        val list = ArrayList<Map<String, Any>>()
+                        for (dev in outputs) {
+                            val type = dev.type
+                            val isBt = type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                                type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                                type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                                type == AudioDeviceInfo.TYPE_BLE_BROADCAST ||
+                                type == AudioDeviceInfo.TYPE_HEARING_AID
+                            val isWiredOrSpeaker = type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+                                type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                                type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                                type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                                type == AudioDeviceInfo.TYPE_USB_DEVICE
+                            if (!isBt && !isWiredOrSpeaker) continue
+
+                            val label = when {
+                                isBt -> "Bluetooth"
+                                type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Altavoz del teléfono"
+                                else -> "Cable / USB"
+                            }
+                            val rawName = dev.productName?.toString()?.trim() ?: ""
+                            val displayName = if (rawName.isNotEmpty() && rawName != Build.MODEL) rawName else label
+                            val key = "$displayName|$isBt"
+                            if (seen.add(key)) {
+                                list.add(
+                                    mapOf(
+                                        "id" to dev.id,
+                                        "name" to displayName,
+                                        "typeLabel" to label,
+                                        "isBluetooth" to isBt
+                                    )
+                                )
+                            }
+                        }
+                        result.success(list)
+                    } catch (e: Exception) {
+                        result.success(emptyList<Map<String, Any>>())
+                    }
+                }
+                "openSystemOutputSwitcher" -> {
+                    var opened = false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        try {
+                            val intent = Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG").apply {
+                                putExtra("package_name", packageName)
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            }
+                            startActivity(intent)
+                            opened = true
+                        } catch (_: Exception) {}
+                    }
+                    if (!opened) {
+                        try {
+                            val btIntent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            }
+                            startActivity(btIntent)
+                            opened = true
+                        } catch (_: Exception) {}
+                    }
+                    result.success(opened)
                 }
                 else -> result.notImplemented()
             }

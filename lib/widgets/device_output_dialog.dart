@@ -1,6 +1,10 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/audio_provider.dart';
+import '../services/audio_output_service.dart';
 
 void showDeviceOutputSwitcherDialog(BuildContext context) {
   final provider = Provider.of<AudioProvider>(context, listen: false);
@@ -177,6 +181,221 @@ void showDeviceOutputSwitcherDialog(BuildContext context) {
                             ),
                         ],
                       ),
+                    ),
+                    const SizedBox(height: 16),
+                    if (!kIsWeb && Platform.isAndroid) ...[
+                      const Text(
+                        'SALIDAS BLUETOOTH / AUDIO DEL TELÉFONO:',
+                        style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.8),
+                      ),
+                      const SizedBox(height: 6),
+                      FutureBuilder<List<NativeAudioOutputDevice>>(
+                        future: AudioOutputService.getConnectedOutputs(),
+                        builder: (context, snapshot) {
+                          final outputs = snapshot.data ?? [];
+                          return Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF181818),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: Colors.white12),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (outputs.isEmpty)
+                                  const Text(
+                                    'Buscando salidas de audio conectadas...',
+                                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                                  )
+                                else
+                                  ...outputs.map(
+                                    (o) => Padding(
+                                      padding: const EdgeInsets.only(bottom: 6),
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            o.isBluetooth ? Icons.bluetooth_audio_rounded : Icons.speaker_rounded,
+                                            color: o.isBluetooth ? Colors.lightBlueAccent : Colors.white70,
+                                            size: 18,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              '${o.name} (${o.typeLabel})',
+                                              style: const TextStyle(color: Colors.white, fontSize: 12),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                const SizedBox(height: 6),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: Colors.lightBlueAccent,
+                                      side: const BorderSide(color: Colors.lightBlueAccent),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                    ),
+                                    icon: const Icon(Icons.bluetooth_searching_rounded, size: 16),
+                                    label: const Text(
+                                      'Selector Bluetooth / Audio Dual',
+                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                    ),
+                                    onPressed: () => AudioOutputService.openSystemOutputSwitcher(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    const Text(
+                      'ESCUCHA COMPARTIDA (2 DISPOSITIVOS EN SINCRONÍA):',
+                      style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.8),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF181818),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: audioProvider.isInSharedListen ? Colors.cyanAccent.withOpacity(0.6) : Colors.white12,
+                        ),
+                      ),
+                      child: audioProvider.isInSharedListen
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    const Icon(Icons.podcasts_rounded, color: Colors.cyanAccent, size: 18),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        audioProvider.isSharedListenHost
+                                            ? 'Anfitrión • Sala ${audioProvider.sharedListenCode}'
+                                            : 'Oyente • Sala ${audioProvider.sharedListenCode}',
+                                        style: const TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 13),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Copiar código',
+                                      icon: const Icon(Icons.copy_rounded, color: Colors.white70, size: 18),
+                                      onPressed: () {
+                                        Clipboard.setData(ClipboardData(text: audioProvider.sharedListenCode ?? ''));
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          const SnackBar(content: Text('Código de sala copiado')),
+                                        );
+                                      },
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: Colors.redAccent,
+                                      side: const BorderSide(color: Colors.redAccent),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                    ),
+                                    icon: const Icon(Icons.link_off_rounded, size: 16),
+                                    label: const Text('Salir de Escucha Compartida', style: TextStyle(fontSize: 12)),
+                                    onPressed: () => audioProvider.leaveSharedListenRoom(),
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Reproduce la misma canción al mismo segundo en 2 celulares o PC (ideal si cada uno usa sus propios audífonos).',
+                                  style: TextStyle(color: Colors.white60, fontSize: 12),
+                                ),
+                                const SizedBox(height: 10),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: ElevatedButton.icon(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: Colors.cyan.shade700,
+                                          foregroundColor: Colors.white,
+                                          padding: const EdgeInsets.symmetric(vertical: 8),
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                        ),
+                                        icon: const Icon(Icons.podcasts_rounded, size: 16),
+                                        label: const Text('Crear sala', style: TextStyle(fontSize: 12)),
+                                        onPressed: () async {
+                                          final code = await audioProvider.startSharedListenHost();
+                                          if (context.mounted) {
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              SnackBar(content: Text('🎧 Sala creada: $code (compártelo con el otro dispositivo)')),
+                                            );
+                                          }
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: Colors.cyanAccent,
+                                          side: const BorderSide(color: Colors.cyanAccent),
+                                          padding: const EdgeInsets.symmetric(vertical: 8),
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                        ),
+                                        icon: const Icon(Icons.group_add_rounded, size: 16),
+                                        label: const Text('Unirse', style: TextStyle(fontSize: 12)),
+                                        onPressed: () {
+                                          final codeCtrl = TextEditingController();
+                                          showDialog(
+                                            context: context,
+                                            builder: (joinCtx) => AlertDialog(
+                                              backgroundColor: const Color(0xFF222222),
+                                              title: const Text('Unirse a Escucha Compartida', style: TextStyle(color: Colors.white, fontSize: 16)),
+                                              content: TextField(
+                                                controller: codeCtrl,
+                                                textCapitalization: TextCapitalization.characters,
+                                                style: const TextStyle(color: Colors.white, letterSpacing: 2),
+                                                decoration: const InputDecoration(
+                                                  hintText: 'Código de 6 caracteres',
+                                                  hintStyle: TextStyle(color: Colors.white54),
+                                                ),
+                                              ),
+                                              actions: [
+                                                TextButton(
+                                                  onPressed: () => Navigator.pop(joinCtx),
+                                                  child: const Text('Cancelar'),
+                                                ),
+                                                ElevatedButton(
+                                                  onPressed: () async {
+                                                    final c = codeCtrl.text.trim();
+                                                    if (c.length >= 4) {
+                                                      await audioProvider.joinSharedListenRoom(c);
+                                                      if (joinCtx.mounted) Navigator.pop(joinCtx);
+                                                      if (ctx.mounted) Navigator.pop(ctx);
+                                                    }
+                                                  },
+                                                  child: const Text('Conectar'),
+                                                ),
+                                              ],
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
                     ),
                     const SizedBox(height: 16),
                     const Text(

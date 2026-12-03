@@ -68,6 +68,17 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   Future<void> Function(List<Map<String, dynamic>> missing)? onMissingCloudSongsDetected;
   final Set<String> _autoDownloadAttemptedKeys = <String>{};
   bool _isAutoDownloadingMissing = false;
+
+  // ---- Escucha Compartida (2 salidas sincronizadas en cualquier dispositivo) ----
+  String? _sharedListenCode;
+  bool _isSharedListenHost = false;
+  RealtimeChannel? _sharedListenChannel;
+  Timer? _sharedListenHostTicker;
+  bool _isApplyingSharedSync = false;
+
+  String? get sharedListenCode => _sharedListenCode;
+  bool get isInSharedListen => _sharedListenCode != null && _sharedListenCode!.isNotEmpty;
+  bool get isSharedListenHost => _isSharedListenHost;
   bool _isDiscoveryMode = false;
   bool _isLoadingDiscovery = false;
   bool _isPreloadingDiscovery = false;
@@ -1431,6 +1442,9 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   Future<void> updateActiveDeviceInCloud() async {
+    if (_isSharedListenHost && isInSharedListen && !_isApplyingSharedSync) {
+      unawaited(_broadcastSharedListenState());
+    }
     if (isControllingRemoteDevice && !_isPlaying) return;
     final prefs = await SharedPreferences.getInstance();
     final username = _currentUsername ?? prefs.getString('current_username');
@@ -4113,8 +4127,172 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     notifyListeners();
   }
 
+  Future<String> startSharedListenHost() async {
+    await leaveSharedListenRoom();
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final rand = Random();
+    final code = List.generate(6, (_) => chars[rand.nextInt(chars.length)]).join();
+
+    _sharedListenCode = code;
+    _isSharedListenHost = true;
+    final supabase = Supabase.instance.client;
+    _sharedListenChannel = supabase
+        .channel('shared_listen:$code')
+        .onBroadcast(
+          event: 'request_sync',
+          callback: (_) {
+            if (_isSharedListenHost) {
+              unawaited(_broadcastSharedListenState());
+            }
+          },
+        )
+        .subscribe((status, [_]) {
+          if (status == RealtimeSubscribeStatus.subscribed) {
+            unawaited(_broadcastSharedListenState());
+          }
+        });
+
+    _sharedListenHostTicker?.cancel();
+    _sharedListenHostTicker = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (_isSharedListenHost && _isPlaying) {
+        unawaited(_broadcastSharedListenState());
+      }
+    });
+
+    notifyListeners();
+    return code;
+  }
+
+  Future<void> joinSharedListenRoom(String rawCode) async {
+    final code = rawCode.trim().toUpperCase();
+    if (code.length < 4) return;
+    await leaveSharedListenRoom();
+
+    _sharedListenCode = code;
+    _isSharedListenHost = false;
+    final supabase = Supabase.instance.client;
+    _sharedListenChannel = supabase
+        .channel('shared_listen:$code')
+        .onBroadcast(
+          event: 'sync',
+          callback: (payload) {
+            unawaited(_handleSharedListenSync(Map<String, dynamic>.from(payload)));
+          },
+        )
+        .subscribe((status, [_]) {
+          if (status == RealtimeSubscribeStatus.subscribed) {
+            _sharedListenChannel?.sendBroadcastMessage(
+              event: 'request_sync',
+              payload: {'ts': DateTime.now().millisecondsSinceEpoch},
+            );
+          }
+        });
+
+    notifyListeners();
+  }
+
+  Future<void> leaveSharedListenRoom() async {
+    _sharedListenHostTicker?.cancel();
+    _sharedListenHostTicker = null;
+    if (_sharedListenChannel != null) {
+      try {
+        await Supabase.instance.client.removeChannel(_sharedListenChannel!);
+      } catch (_) {}
+      _sharedListenChannel = null;
+    }
+    _sharedListenCode = null;
+    _isSharedListenHost = false;
+    notifyListeners();
+  }
+
+  Future<void> _broadcastSharedListenState() async {
+    if (!_isSharedListenHost || _sharedListenChannel == null) return;
+    final cs = currentSong;
+    if (cs == null) return;
+    try {
+      await _sharedListenChannel!.sendBroadcastMessage(
+        event: 'sync',
+        payload: {
+          'title': cs.title,
+          'artist': cs.artist ?? 'Artista desconocido',
+          'duration': cs.duration ?? _totalDuration.inMilliseconds,
+          'youtube_id': cs.getMap['youtube_id'] ?? '',
+          'is_playing': _isPlaying,
+          'position_ms': _currentPosition.inMilliseconds,
+          'sent_at': DateTime.now().millisecondsSinceEpoch,
+        },
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _handleSharedListenSync(Map<String, dynamic> payload) async {
+    if (_isSharedListenHost || _isApplyingSharedSync) return;
+    final title = (payload['title'] ?? '').toString().trim();
+    if (title.isEmpty) return;
+
+    _isApplyingSharedSync = true;
+    try {
+      final artist = (payload['artist'] ?? 'Artista desconocido').toString();
+      final ytId = (payload['youtube_id'] ?? '').toString();
+      final shouldPlay = payload['is_playing'] == true;
+      int targetPosMs = (payload['position_ms'] is int)
+          ? payload['position_ms'] as int
+          : int.tryParse('${payload['position_ms']}') ?? 0;
+      final sentAt = (payload['sent_at'] is int)
+          ? payload['sent_at'] as int
+          : int.tryParse('${payload['sent_at']}') ?? 0;
+      if (shouldPlay && sentAt > 0) {
+        final elapsed = DateTime.now().millisecondsSinceEpoch - sentAt;
+        if (elapsed > 0 && elapsed < 15000) {
+          targetPosMs += elapsed;
+        }
+      }
+      final targetPos = Duration(milliseconds: targetPosMs);
+
+      final currentNorm = normalizeForDedup(currentSong?.title ?? '');
+      final incomingNorm = normalizeForDedup(title);
+
+      if (currentNorm != incomingNorm || currentSong == null) {
+        final localIdx = songs.indexWhere((s) => normalizeForDedup(s.title) == incomingNorm);
+        if (localIdx != -1) {
+          await playSong(localIdx, initialPosition: targetPos, forceLocal: true);
+        } else {
+          final cloudSong = SongModel({
+            '_id': DateTime.now().millisecondsSinceEpoch,
+            'title': title,
+            'artist': artist,
+            'duration': payload['duration'] ?? 0,
+            '_data': '',
+            'is_cloud': true,
+            'youtube_id': ytId,
+          });
+          await _playCloudSong(cloudSong, -1, initialPosition: targetPos);
+        }
+        if (!shouldPlay) {
+          await _audioPlayer.pause();
+          _isPlaying = false;
+          notifyListeners();
+        }
+      } else {
+        if (shouldPlay && !_isPlaying) {
+          await _audioPlayer.play();
+        } else if (!shouldPlay && _isPlaying) {
+          await _audioPlayer.pause();
+        }
+        if ((_currentPosition - targetPos).abs().inMilliseconds > 2500) {
+          await seekTo(targetPos);
+        }
+      }
+    } catch (e) {
+      print('Shared listen sync error: $e');
+    } finally {
+      _isApplyingSharedSync = false;
+    }
+  }
+
   @override
   void dispose() {
+    _sharedListenHostTicker?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _sleepTimer?.cancel();
     _remoteProgressTicker?.cancel();
