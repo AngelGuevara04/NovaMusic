@@ -26,7 +26,7 @@ class JustAudioBackground {
 
   static bool isCurrentSongLiked = false;
   static bool isCurrentSongDiscovery = false;
-  static bool stopOnTaskRemoved = true;
+  static bool stopOnTaskRemoved = false;
 
   static void updateLockScreenControls({
     required bool isLiked,

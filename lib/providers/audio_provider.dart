@@ -137,7 +137,50 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     final hidden = state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached;
+    if (hidden) {
+      unawaited(_saveLastPlayedState());
+    }
     _setAppBackgroundState(hidden);
+  }
+
+  Future<void> _saveLastPlayedState() async {
+    final cs = currentSong;
+    if (cs == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('last_played_song_id', cs.id);
+      await prefs.setString('last_played_song_title', cs.title);
+      await prefs.setInt('last_played_position_ms', _currentPosition.inMilliseconds);
+    } catch (_) {}
+  }
+
+  Future<void> _restoreLastPlayedState() async {
+    if (_currentPlayingSong != null || _isPlaying || songs.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedId = prefs.getInt('last_played_song_id');
+      final savedTitle = prefs.getString('last_played_song_title') ?? '';
+      final savedPosMs = prefs.getInt('last_played_position_ms') ?? 0;
+
+      int matchIdx = -1;
+      if (savedId != null) {
+        matchIdx = songs.indexWhere((s) => s.id == savedId);
+      }
+      if (matchIdx == -1 && savedTitle.isNotEmpty) {
+        final norm = normalizeForDedup(savedTitle);
+        matchIdx = songs.indexWhere((s) => normalizeForDedup(s.title) == norm);
+      }
+      if (matchIdx != -1) {
+        final song = songs[matchIdx];
+        _currentIndex = matchIdx;
+        _currentPlayingSong = song;
+        _currentPosition = Duration(milliseconds: savedPosMs > 0 ? savedPosMs : 0);
+        if ((song.duration ?? 0) > 0) {
+          _totalDuration = Duration(milliseconds: song.duration!);
+        }
+        notifyListeners();
+      }
+    } catch (_) {}
   }
 
   void _syncLockScreenControls() {
@@ -1510,7 +1553,14 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     _currentSort = prefs.getString('pref_sort') ?? 'title';
     _autoDeleteFromDevice = prefs.getBool('auto_delete_from_device') ?? false;
-    _stopMusicOnAppClose = prefs.getBool('stop_music_on_app_close') ?? true;
+    final migratedKeepPlaying = prefs.getBool('migrated_keep_playing_v51') ?? false;
+    if (!migratedKeepPlaying) {
+      _stopMusicOnAppClose = false;
+      await prefs.setBool('stop_music_on_app_close', false);
+      await prefs.setBool('migrated_keep_playing_v51', true);
+    } else {
+      _stopMusicOnAppClose = prefs.getBool('stop_music_on_app_close') ?? false;
+    }
     JustAudioBackground.stopOnTaskRemoved = _stopMusicOnAppClose;
     _crossfadeSeconds = prefs.getInt('pref_crossfade_seconds') ?? 0;
     _currentUsername = prefs.getString('current_username');
@@ -1645,6 +1695,7 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       _isInitialLoading = false;
       notifyListeners();
     }
+    unawaited(_restoreLastPlayedState());
   }
 
   Future<void> _setupAudioSession() async {
@@ -1710,6 +1761,7 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
         }
       }
       if (prevPlaying != _isPlaying) {
+        unawaited(_saveLastPlayedState());
         if (kIsWeb) {
           _syncLockScreenControls();
         }
@@ -2723,6 +2775,14 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       await _audioPlayer.pause();
       _isPlaying = false;
     } else {
+      if (_playlist == null &&
+          !_isSingleTrackSource &&
+          _currentIndex != null &&
+          _currentIndex! >= 0 &&
+          _currentIndex! < songs.length) {
+        await playSong(_currentIndex!, initialPosition: _currentPosition, forceLocal: true);
+        return;
+      }
       _isPlaying = true;
       unawaited(_audioPlayer.play());
     }
