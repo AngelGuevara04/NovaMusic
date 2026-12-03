@@ -564,6 +564,78 @@ class NovaHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             return
 
+        if parsed.path == "/api/video-search":
+            params = urllib.parse.parse_qs(parsed.query)
+            q = params.get("q", [""])[0].strip()
+            results = []
+            if q:
+                try:
+                    import yt_dlp
+                    ydl_opts = {
+                        "quiet": True,
+                        "no_warnings": True,
+                        "extract_flat": True,
+                        "skip_download": True,
+                    }
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        info = ydl.extract_info(f"ytsearch12:{q}", download=False)
+                        for entry in (info.get("entries") or []):
+                            vid_id = entry.get("id") or ""
+                            dur = entry.get("duration")
+                            dur_str = ""
+                            if isinstance(dur, (int, float)) and dur > 0:
+                                mins = int(dur) // 60
+                                secs = int(dur) % 60
+                                dur_str = f"{mins}:{secs:02d}"
+                            thumbs = entry.get("thumbnails") or []
+                            thumb_url = entry.get("thumbnail") or (thumbs[0].get("url") if thumbs else "")
+                            results.append({
+                                "id": vid_id,
+                                "title": entry.get("title") or "Sin título",
+                                "author": entry.get("uploader") or entry.get("channel") or "",
+                                "duration": dur_str,
+                                "thumbnail": thumb_url or (f"https://i.ytimg.com/vi/{vid_id}/mqdefault.jpg" if vid_id else ""),
+                                "url": entry.get("url") or (f"https://www.youtube.com/watch?v={vid_id}" if vid_id else ""),
+                            })
+                except Exception:
+                    pass
+            self._send_json(200, {"results": results})
+            return
+
+        if parsed.path == "/api/download-video":
+            params = urllib.parse.parse_qs(parsed.query)
+            video_url = params.get("url", [""])[0].strip()
+            quality = params.get("quality", ["720"])[0].strip()
+            title_hint = params.get("title", ["video"])[0].strip()
+            if not video_url:
+                self._send_json(400, {"ok": False, "error": "URL requerida"})
+                return
+            try:
+                import yt_dlp
+                videos_dir = os.path.join(os.path.expanduser("~"), "Videos", "NovaMusic")
+                os.makedirs(videos_dir, exist_ok=True)
+                max_h = int(quality) if quality.isdigit() else 720
+                ydl_opts = {
+                    "format": f"best[ext=mp4][height<={max_h}]/bestvideo[ext=mp4][height<={max_h}]+bestaudio[ext=m4a]/best[height<={max_h}]/best",
+                    "merge_output_format": "mp4",
+                    "outtmpl": os.path.join(videos_dir, "%(title).120s.%(ext)s"),
+                    "quiet": True,
+                    "no_warnings": True,
+                    "noplaylist": True,
+                }
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(video_url, download=True)
+                    final_path = ydl.prepare_filename(info)
+                    if not final_path.lower().endswith(".mp4"):
+                        alt_mp4 = os.path.splitext(final_path)[0] + ".mp4"
+                        if os.path.exists(alt_mp4):
+                            final_path = alt_mp4
+                    fname = os.path.basename(final_path) if final_path else f"{title_hint}.mp4"
+                self._send_json(200, {"ok": True, "filename": fname, "path": final_path})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": str(e)})
+            return
+
         if parsed.path == "/api/stream":
             params = urllib.parse.parse_qs(parsed.query)
             vid = params.get("id", [""])[0].strip()

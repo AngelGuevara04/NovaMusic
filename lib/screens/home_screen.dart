@@ -16,6 +16,7 @@ import '../widgets/song_tile.dart';
 import 'player_screen.dart';
 import 'hidden_songs_screen.dart';
 import 'downloader_screen.dart';
+import 'video_downloader_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'login_screen.dart';
 import 'equalizer_screen.dart';
@@ -499,6 +500,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       context,
                       MaterialPageRoute(builder: (context) => const CloudBackupScreen()),
                     );
+                  } else if (result == 'video_downloader') {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (context) => const VideoDownloaderScreen()),
+                    );
                   } else if (result == 'settings') {
                     Navigator.push(
                       context,
@@ -557,6 +563,16 @@ class _HomeScreenState extends State<HomeScreen> {
                         Icon(Icons.cloud_done_outlined, color: Color(0xFFB388FF), size: 20),
                         SizedBox(width: 12),
                         Text('Mi música en la Nube', style: TextStyle(color: Colors.white, fontSize: 14)),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'video_downloader',
+                    child: Row(
+                      children: [
+                        Icon(Icons.ondemand_video_rounded, color: Colors.orangeAccent, size: 20),
+                        SizedBox(width: 12),
+                        Text('Descargar Videos (Adicional)', style: TextStyle(color: Colors.white, fontSize: 14)),
                       ],
                     ),
                   ),
