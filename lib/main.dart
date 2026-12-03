@@ -16,6 +16,9 @@ import 'screens/login_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Limitar caché de imágenes en RAM para evitar sobrecalentamiento/OOM en gama baja
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 40 * 1024 * 1024;
+  PaintingBinding.instance.imageCache.maximumSize = 200;
   
   await Supabase.initialize(
     url: 'https://pqvlwcqfjqrukgvwfhnh.supabase.co',

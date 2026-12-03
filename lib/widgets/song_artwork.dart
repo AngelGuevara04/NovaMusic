@@ -23,6 +23,7 @@ class SongArtworkWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     final ytId = song.getMap['youtube_id']?.toString().trim() ?? '';
     final customArtUrl = song.getMap['custom_art_url']?.toString().trim() ?? '';
+    final int decodePx = (size * 2).round().clamp(64, 512);
 
     Widget fallbackWidget() {
       if (customArtUrl.isNotEmpty) {
@@ -30,15 +31,20 @@ class SongArtworkWidget extends StatelessWidget {
           customArtUrl,
           width: size,
           height: size,
+          cacheWidth: decodePx,
+          cacheHeight: decodePx,
           fit: BoxFit.cover,
           errorBuilder: (_, __, ___) => _defaultIconBox(),
         );
       }
       if (ytId.isNotEmpty) {
+        final thumbFile = size <= 80 ? 'mqdefault.jpg' : 'hqdefault.jpg';
         return Image.network(
-          'https://i.ytimg.com/vi/$ytId/hqdefault.jpg',
+          'https://i.ytimg.com/vi/$ytId/$thumbFile',
           width: size,
           height: size,
+          cacheWidth: decodePx,
+          cacheHeight: decodePx,
           fit: BoxFit.cover,
           errorBuilder: (_, __, ___) => _defaultIconBox(),
         );
@@ -54,6 +60,8 @@ class SongArtworkWidget extends StatelessWidget {
         type: ArtworkType.AUDIO,
         artworkWidth: size,
         artworkHeight: size,
+        size: size <= 80 ? 120 : 400,
+        quality: size <= 80 ? 60 : 85,
         artworkFit: BoxFit.cover,
         keepOldArtwork: true,
         artworkBorder: BorderRadius.circular(borderRadius),

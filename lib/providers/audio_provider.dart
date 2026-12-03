@@ -631,7 +631,11 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
           _currentPosition = nextPos;
         }
         if (!_isAppInBackground) {
-          notifyListeners();
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (nowMs - _lastPositionNotifyMs >= 450) {
+            _lastPositionNotifyMs = nowMs;
+            notifyListeners();
+          }
         }
       });
     }
@@ -1750,6 +1754,8 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     }
   }
 
+  int _lastPositionNotifyMs = 0;
+
   void _listenToPlayerEvents() {
     _audioPlayer.playerStateStream.listen((state) {
       final prevPlaying = _isPlaying;
@@ -1804,7 +1810,11 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
           }
         }
         if (!_isAppInBackground) {
-          notifyListeners();
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (nowMs - _lastPositionNotifyMs >= 450) {
+            _lastPositionNotifyMs = nowMs;
+            notifyListeners();
+          }
         }
       }
     });

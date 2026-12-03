@@ -1071,10 +1071,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: ListView.builder(
                     physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                     padding: const EdgeInsets.only(bottom: 100),
+                    addAutomaticKeepAlives: false,
+                    cacheExtent: 300,
                     itemCount: audioProvider.songs.length,
                     itemBuilder: (context, index) {
                       final song = audioProvider.songs[index];
-                      return SongTile(
+                      return RepaintBoundary(
+                        child: SongTile(
                         song: song,
                         index: index,
                         onTap: () {
@@ -1091,6 +1094,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             );
                           }
                         },
+                        ),
                       );
                     },
                   ),
