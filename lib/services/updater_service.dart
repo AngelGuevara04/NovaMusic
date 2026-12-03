@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -24,7 +26,7 @@ class ReleaseInfo {
 }
 
 class UpdaterService {
-  static const String currentVersion = '1.0.0+52';
+  static const String currentVersion = '1.0.0+53';
   static const String repoOwner = 'AngelGuevara04';
   static const String repoName = 'NovaMusic';
   static const MethodChannel _channel = MethodChannel('com.ajgm1.music/updater');
@@ -154,49 +156,175 @@ class UpdaterService {
 
   static Future<File?> downloadApk(
     String downloadUrl, {
+    String versionTag = 'latest',
+    int expectedSize = 0,
     required Function(double progress, String status) onProgress,
   }) async {
+    final httpClient = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12)
+      ..autoUncompress = false;
     try {
-      final client = http.Client();
-      final request = http.Request('GET', Uri.parse(downloadUrl));
-      request.headers['User-Agent'] = 'NovaMusic-App';
-      final response = await client.send(request);
-
-      if (response.statusCode != 200) {
-        throw Exception('HTTP error ${response.statusCode}');
-      }
-
-      final contentLength = response.contentLength ?? 0;
       final tempDir = await getTemporaryDirectory();
-      final apkFile = File('${tempDir.path}/NovaMusic_update.apk');
+      final safeTag = versionTag.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+      final apkFile = File('${tempDir.path}/NovaMusic_update_$safeTag.apk');
 
+      // Si ya fue descargado por completo anteriormente (ej. se canceló la instalación), reutilizarlo sin volver a descargar
       if (await apkFile.exists()) {
+        final existingSize = await apkFile.length();
+        final validSize = expectedSize > 0
+            ? (existingSize == expectedSize)
+            : (existingSize > 10 * 1024 * 1024);
+        if (validSize) {
+          final mb = (existingSize / (1024 * 1024)).toStringAsFixed(1);
+          onProgress(1.0, 'APK ya descargado ($mb MB) • Listo para instalar');
+          return apkFile;
+        }
         await apkFile.delete();
       }
 
-      final sink = apkFile.openWrite();
-      int downloadedBytes = 0;
+      // Limpiar versiones anteriores cacheadas para no acumular espacio
+      try {
+        for (final entity in tempDir.listSync()) {
+          if (entity is File &&
+              entity.path.contains('NovaMusic_update') &&
+              entity.path != apkFile.path) {
+            await entity.delete().catchError((_) => entity);
+          }
+        }
+      } catch (_) {}
 
-      await for (var chunk in response.stream) {
+      // Resolver redirección final (GitHub -> objects.githubusercontent.com) y detectar soporte de Range
+      Uri finalUri = Uri.parse(downloadUrl);
+      int totalBytes = expectedSize;
+      bool supportsRanges = false;
+
+      try {
+        final headReq = await httpClient.openUrl('HEAD', finalUri);
+        headReq.headers.set(HttpHeaders.userAgentHeader, 'NovaMusic-App');
+        headReq.followRedirects = true;
+        final headResp = await headReq.close();
+        await headResp.drain<void>();
+        if (headResp.redirects.isNotEmpty) {
+          finalUri = headResp.redirects.last.location;
+        }
+        if (headResp.contentLength > 0) {
+          totalBytes = headResp.contentLength;
+        }
+        final acceptRanges = headResp.headers.value(HttpHeaders.acceptRangesHeader) ?? '';
+        supportsRanges = acceptRanges.toLowerCase().contains('bytes');
+      } catch (_) {}
+
+      final partFile = File('${apkFile.path}.part');
+      if (await partFile.exists()) {
+        await partFile.delete();
+      }
+
+      // Descarga paralela en 4 conexiones simultáneas para saturar el ancho de banda cuando el CDN soporta Range
+      if (supportsRanges && totalBytes > 4 * 1024 * 1024) {
+        const int numChunks = 4;
+        final int chunkSize = (totalBytes / numChunks).ceil();
+        final List<int> chunkProgress = List.filled(numChunks, 0);
+        final List<File> chunkFiles = [];
+        int lastReportMs = 0;
+
+        void reportProgress() {
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (nowMs - lastReportMs < 120) return;
+          lastReportMs = nowMs;
+          final downloaded = chunkProgress.fold<int>(0, (a, b) => a + b);
+          final progress = (downloaded / totalBytes).clamp(0.0, 0.99);
+          final mbD = (downloaded / (1024 * 1024)).toStringAsFixed(1);
+          final mbT = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
+          onProgress(progress, '$mbD MB / $mbT MB (${(progress * 100).toInt()}%)');
+        }
+
+        try {
+          final futures = <Future<void>>[];
+          for (int i = 0; i < numChunks; i++) {
+            final start = i * chunkSize;
+            final end = math.min(totalBytes - 1, (i + 1) * chunkSize - 1);
+            if (start > end) continue;
+            final cFile = File('${apkFile.path}.part$i');
+            chunkFiles.add(cFile);
+            futures.add(() async {
+              final req = await httpClient.getUrl(finalUri);
+              req.headers.set(HttpHeaders.userAgentHeader, 'NovaMusic-App');
+              req.headers.set(HttpHeaders.rangeHeader, 'bytes=$start-$end');
+              final resp = await req.close();
+              if (resp.statusCode != 206 && resp.statusCode != 200) {
+                throw Exception('Range HTTP ${resp.statusCode}');
+              }
+              final sink = cFile.openWrite();
+              await for (final data in resp) {
+                sink.add(data);
+                chunkProgress[i] += data.length;
+                reportProgress();
+              }
+              await sink.flush();
+              await sink.close();
+            }());
+          }
+          await Future.wait(futures);
+
+          onProgress(0.99, 'Ensamblando instalador...');
+          final outSink = partFile.openWrite();
+          for (final cf in chunkFiles) {
+            await outSink.addStream(cf.openRead());
+            await cf.delete().catchError((_) => cf);
+          }
+          await outSink.flush();
+          await outSink.close();
+          await partFile.rename(apkFile.path);
+          onProgress(1.0, '¡Descarga completada!');
+          return apkFile;
+        } catch (_) {
+          for (final cf in chunkFiles) {
+            if (await cf.exists()) await cf.delete().catchError((_) => cf);
+          }
+          if (await partFile.exists()) await partFile.delete().catchError((_) => partFile);
+        }
+      }
+
+      // Respaldo: flujo único optimizado con HttpClient nativo
+      final req = await httpClient.getUrl(finalUri);
+      req.headers.set(HttpHeaders.userAgentHeader, 'NovaMusic-App');
+      final resp = await req.close();
+      if (resp.statusCode != 200) {
+        throw Exception('HTTP error ${resp.statusCode}');
+      }
+      final contentLength = resp.contentLength > 0 ? resp.contentLength : totalBytes;
+      final sink = partFile.openWrite();
+      int downloadedBytes = 0;
+      int lastReportMs = 0;
+
+      await for (final chunk in resp) {
         sink.add(chunk);
         downloadedBytes += chunk.length;
-        if (contentLength > 0) {
-          final progress = downloadedBytes / contentLength;
-          final mbDownloaded = (downloadedBytes / (1024 * 1024)).toStringAsFixed(1);
-          final mbTotal = (contentLength / (1024 * 1024)).toStringAsFixed(1);
-          onProgress(progress, '$mbDownloaded MB / $mbTotal MB (${(progress * 100).toInt()}%)');
-        } else {
-          final mbDownloaded = (downloadedBytes / (1024 * 1024)).toStringAsFixed(1);
-          onProgress(-1.0, '$mbDownloaded MB descargados...');
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (nowMs - lastReportMs >= 120) {
+          lastReportMs = nowMs;
+          if (contentLength > 0) {
+            final progress = (downloadedBytes / contentLength).clamp(0.0, 0.99);
+            final mbD = (downloadedBytes / (1024 * 1024)).toStringAsFixed(1);
+            final mbT = (contentLength / (1024 * 1024)).toStringAsFixed(1);
+            onProgress(progress, '$mbD MB / $mbT MB (${(progress * 100).toInt()}%)');
+          } else {
+            final mbD = (downloadedBytes / (1024 * 1024)).toStringAsFixed(1);
+            onProgress(-1.0, '$mbD MB descargados...');
+          }
         }
       }
 
       await sink.flush();
       await sink.close();
+      await partFile.rename(apkFile.path);
+      onProgress(1.0, '¡Descarga completada!');
       return apkFile;
     } catch (e) {
       debugPrint('Error downloading APK: $e');
       return null;
+    } finally {
+      httpClient.close();
     }
   }
 
@@ -287,6 +415,8 @@ class _AutoUpdateDialogState extends State<_AutoUpdateDialog> {
 
     final apkFile = await UpdaterService.downloadApk(
       widget.release.apkDownloadUrl,
+      versionTag: widget.release.tagName,
+      expectedSize: widget.release.apkSize,
       onProgress: (p, status) {
         if (mounted) {
           setState(() {

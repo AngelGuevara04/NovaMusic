@@ -361,10 +361,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
 
-                // En modo Registro (o si escribe contraseña): checklist en vivo + confirmar + PIN de recuperación
+                // En modo Registro: confirmar contraseña primero para que ambos recuadros queden juntos, y abajo los requisitos + PIN
                 if (_isRegisterMode) ...[
-                  const SizedBox(height: 10),
-                  PasswordRequirementsChecklist(password: _passController.text),
                   const SizedBox(height: 14),
                   TextField(
                     controller: _confirmPassController,
@@ -382,6 +380,8 @@ class _LoginScreenState extends State<LoginScreen> {
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  PasswordRequirementsChecklist(password: _passController.text),
                   const SizedBox(height: 14),
                   TextField(
                     controller: _recoveryPinController,
