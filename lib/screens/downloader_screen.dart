@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+import '../services/autocomplete_service.dart';
+import '../widgets/search_autocomplete_field.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../providers/downloader_provider.dart';
 import '../providers/audio_provider.dart';
@@ -145,25 +147,12 @@ class _DownloaderScreenState extends State<DownloaderScreen> {
             children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-                child: TextField(
+                child: SearchAutocompleteField(
                   controller: _urlController,
-                  style: const TextStyle(color: Colors.white),
-                  onSubmitted: (_) => _performSearch(),
-                  decoration: InputDecoration(
-                    hintText: 'Buscar o pegar link (YouTube, Spotify, SoundCloud)...',
-                    hintStyle: const TextStyle(color: Colors.white70, fontSize: 13),
-                    filled: true,
-                    fillColor: const Color(0xFF2C2C2C),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                    suffixIcon: IconButton(
-                      icon: const Icon(Icons.search, color: Colors.white70),
-                      onPressed: _performSearch,
-                    ),
-                  ),
+                  hintText: 'Buscar o pegar link (YouTube, Spotify, SoundCloud)...',
+                  fillColor: const Color(0xFF2C2C2C),
+                  fetchSuggestions: AutocompleteService.fetchYouTubeSuggestions,
+                  onSubmit: (_) => _performSearch(),
                 ),
               ),
 

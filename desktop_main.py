@@ -564,6 +564,26 @@ class NovaHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             return
 
+        if parsed.path == "/api/suggest":
+            params = urllib.parse.parse_qs(parsed.query)
+            q = params.get("q", [""])[0].strip()
+            suggestions = []
+            if len(q) >= 2:
+                try:
+                    sug_url = (
+                        "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q="
+                        + urllib.parse.quote(q)
+                    )
+                    req = urllib.request.Request(sug_url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=4) as resp:
+                        raw = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                        if isinstance(raw, list) and len(raw) >= 2 and isinstance(raw[1], list):
+                            suggestions = [str(x).strip() for x in raw[1] if str(x).strip()][:6]
+                except Exception:
+                    pass
+            self._send_json(200, {"suggestions": suggestions})
+            return
+
         if parsed.path == "/api/video-search":
             params = urllib.parse.parse_qs(parsed.query)
             q = params.get("q", [""])[0].strip()

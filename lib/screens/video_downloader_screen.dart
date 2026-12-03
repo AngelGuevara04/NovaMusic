@@ -10,6 +10,8 @@ import 'package:media_scanner/media_scanner.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+import '../services/autocomplete_service.dart';
+import '../widgets/search_autocomplete_field.dart';
 
 class _VideoSearchItem {
   final String id;
@@ -413,26 +415,14 @@ class _VideoDownloaderScreenState extends State<VideoDownloaderScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-            child: TextField(
+            child: SearchAutocompleteField(
               controller: _queryController,
-              style: const TextStyle(color: Colors.white),
-              onSubmitted: (_) => _performSearchOrUrl(),
-              decoration: InputDecoration(
-                hintText: kIsWeb
-                    ? 'Buscar en YouTube o pegar link (YouTube, TikTok, etc.)...'
-                    : 'Buscar video en YouTube o pegar link...',
-                hintStyle: const TextStyle(color: Colors.white60, fontSize: 13),
-                filled: true,
-                fillColor: const Color(0xFF232323),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.search, color: Colors.white70),
-                  onPressed: _performSearchOrUrl,
-                ),
-              ),
+              hintText: kIsWeb
+                  ? 'Buscar en YouTube o pegar link (YouTube, TikTok, etc.)...'
+                  : 'Buscar video en YouTube o pegar link...',
+              fillColor: const Color(0xFF232323),
+              fetchSuggestions: AutocompleteService.fetchYouTubeSuggestions,
+              onSubmit: (_) => _performSearchOrUrl(),
             ),
           ),
           Padding(
