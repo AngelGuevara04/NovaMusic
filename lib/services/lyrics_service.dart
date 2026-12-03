@@ -28,12 +28,24 @@ class LyricsService {
         lower == 'varios';
   }
 
+  static String _stripAccents(String input) {
+    const src = 'áéíóúÁÉÍÓÚàèìòùÀÈÌÒÙäëïöüÄËÏÖÜñÑ';
+    const dst = 'aeiouAEIOUaeiouAEIOUaeiouAEIOUnN';
+    var out = input;
+    for (int i = 0; i < src.length; i++) {
+      out = out.replaceAll(src[i], dst[i]);
+    }
+    return out;
+  }
+
   static String _cleanSongTitle(String raw) {
     return raw
+        .replaceAll(RegExp(r'\.(mp3|m4a|wav|flac|ogg|webm)$', caseSensitive: false), '')
         .replaceAll(RegExp(r'\[.*?\]|\(.*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\|.*$'), '')
         .replaceAll(
           RegExp(
-            r'\b(official\s*(music\s*)?(video|audio|lyric\s*video|visualizer)|video\s*oficial|audio\s*oficial|letra|lyrics|hd|4k|remastered)\b',
+            r'\b(official\s*(music\s*)?(video|audio|lyric\s*video|visualizer)|video\s*oficial|audio\s*oficial|letra|lyrics|hd|4k|remastered|en\s*vivo|live|128kbps|320kbps)\b',
             caseSensitive: false,
           ),
           '',
@@ -47,6 +59,13 @@ class LyricsService {
     return raw
         .replaceAll(RegExp(r'\bVEVO\b|-\s*Topic\b', caseSensitive: false), '')
         .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .trim();
+  }
+
+  static String _primaryArtist(String cleanArtist) {
+    return cleanArtist
+        .split(RegExp(r'\s*(?:,|&|/|\bx\b|\bfeat\.|\bft\.)\s*', caseSensitive: false))
+        .first
         .trim();
   }
 
@@ -69,6 +88,45 @@ class LyricsService {
     return null;
   }
 
+  static Future<List<LyricsLine>> _searchLrcLib(Uri uri) async {
+    try {
+      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is List && decoded.isNotEmpty) {
+          for (final item in decoded.whereType<Map>()) {
+            final map = Map<String, dynamic>.from(item);
+            if ((map['syncedLyrics']?.toString().trim() ?? '').isNotEmpty) {
+              final lines = _extractLinesFromLrcMap(map);
+              if (lines != null) return lines;
+            }
+          }
+          for (final item in decoded.whereType<Map>()) {
+            final map = Map<String, dynamic>.from(item);
+            final lines = _extractLinesFromLrcMap(map);
+            if (lines != null) return lines;
+          }
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  static Future<List<LyricsLine>> searchLyricsManual(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) return [];
+    final uri = Uri.parse('https://lrclib.net/api/search').replace(queryParameters: {'q': q});
+    final res = await _searchLrcLib(uri);
+    if (res.isNotEmpty) return res;
+    final noAccents = _stripAccents(q);
+    if (noAccents != q) {
+      return await _searchLrcLib(
+        Uri.parse('https://lrclib.net/api/search').replace(queryParameters: {'q': noAccents}),
+      );
+    }
+    return [];
+  }
+
   static Future<List<LyricsLine>> fetchLyrics(String title, String artist) async {
     String cleanTitle = _cleanSongTitle(title);
     String cleanArtist = _isGenericArtist(artist) ? '' : _cleanArtistName(artist);
@@ -87,6 +145,7 @@ class LyricsService {
     }
     if (cleanTitle.isEmpty) return [];
 
+    final primaryArtist = _primaryArtist(cleanArtist);
     final cacheKey = '${cleanTitle}_$cleanArtist'.toLowerCase();
     if (_cache.containsKey(cacheKey)) {
       return _cache[cacheKey]!;
@@ -96,7 +155,7 @@ class LyricsService {
     try {
       final uri = Uri.parse('https://lrclib.net/api/get').replace(queryParameters: {
         'track_name': cleanTitle,
-        if (cleanArtist.isNotEmpty) 'artist_name': cleanArtist,
+        if (primaryArtist.isNotEmpty) 'artist_name': primaryArtist,
       });
 
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
@@ -110,53 +169,44 @@ class LyricsService {
           }
         }
       }
-    } catch (e) {
-      print('Lyrics /api/get error: $e');
+    } catch (_) {}
+
+    // 2. Fallback: múltiples búsquedas flexibles en lrclib.net/api/search
+    final urisToTry = <Uri>[
+      if (primaryArtist.isNotEmpty)
+        Uri.parse('https://lrclib.net/api/search').replace(queryParameters: {
+          'track_name': cleanTitle,
+          'artist_name': primaryArtist,
+        }),
+      if (primaryArtist.isNotEmpty)
+        Uri.parse('https://lrclib.net/api/search').replace(queryParameters: {'q': '$primaryArtist $cleanTitle'}),
+      Uri.parse('https://lrclib.net/api/search').replace(queryParameters: {'track_name': cleanTitle}),
+      Uri.parse('https://lrclib.net/api/search').replace(queryParameters: {'q': cleanTitle}),
+    ];
+
+    final noAccTitle = _stripAccents(cleanTitle);
+    final noAccArtist = _stripAccents(primaryArtist);
+    if (noAccTitle != cleanTitle || noAccArtist != primaryArtist) {
+      urisToTry.add(
+        Uri.parse('https://lrclib.net/api/search').replace(
+          queryParameters: {'q': '${noAccArtist.isNotEmpty ? "$noAccArtist " : ""}$noAccTitle'.trim()},
+        ),
+      );
     }
 
-    // 2. Fallback: búsqueda flexible en lrclib.net/api/search
-    final searchQueries = <String>[
-      if (cleanArtist.isNotEmpty) '$cleanArtist $cleanTitle',
-      cleanTitle,
-    ];
-    for (final q in searchQueries) {
-      try {
-        final uri = Uri.parse('https://lrclib.net/api/search').replace(queryParameters: {'q': q});
-        final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
-        if (response.statusCode == 200) {
-          final decoded = jsonDecode(response.body);
-          if (decoded is List && decoded.isNotEmpty) {
-            // Priorizar resultados con letra sincronizada
-            for (final item in decoded.whereType<Map>()) {
-              final map = Map<String, dynamic>.from(item);
-              if ((map['syncedLyrics']?.toString().trim() ?? '').isNotEmpty) {
-                final lines = _extractLinesFromLrcMap(map);
-                if (lines != null) {
-                  _cache[cacheKey] = lines;
-                  return lines;
-                }
-              }
-            }
-            for (final item in decoded.whereType<Map>()) {
-              final map = Map<String, dynamic>.from(item);
-              final lines = _extractLinesFromLrcMap(map);
-              if (lines != null) {
-                _cache[cacheKey] = lines;
-                return lines;
-              }
-            }
-          }
-        }
-      } catch (e) {
-        print('Lyrics /api/search error: $e');
+    for (final uri in urisToTry) {
+      final lines = await _searchLrcLib(uri);
+      if (lines.isNotEmpty) {
+        _cache[cacheKey] = lines;
+        return lines;
       }
     }
 
     // 3. Fallback 2: api.lyrics.ovh cuando se conoce artista
-    if (cleanArtist.isNotEmpty) {
+    if (primaryArtist.isNotEmpty) {
       try {
         final uri = Uri.parse(
-          'https://api.lyrics.ovh/v1/${Uri.encodeComponent(cleanArtist)}/${Uri.encodeComponent(cleanTitle)}',
+          'https://api.lyrics.ovh/v1/${Uri.encodeComponent(primaryArtist)}/${Uri.encodeComponent(cleanTitle)}',
         );
         final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
         if (response.statusCode == 200) {
@@ -174,9 +224,7 @@ class LyricsService {
             }
           }
         }
-      } catch (e) {
-        print('Lyrics lyrics.ovh error: $e');
-      }
+      } catch (_) {}
     }
 
     return [];

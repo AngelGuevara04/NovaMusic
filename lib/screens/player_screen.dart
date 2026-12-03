@@ -73,6 +73,48 @@ class _PlayerScreenState extends State<PlayerScreen> {
     await prefs.remove('lyrics_offset_$songId');
   }
 
+  void _showManualLyricsSearchDialog() {
+    final current = Provider.of<AudioProvider>(context, listen: false).currentSong;
+    final ctrl = TextEditingController(text: current?.title ?? '');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF222222),
+        title: const Text('Buscar letra manualmente', style: TextStyle(color: Colors.white, fontSize: 16)),
+        content: TextField(
+          controller: ctrl,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(
+            hintText: 'Ej. Artista Canción',
+            hintStyle: TextStyle(color: Colors.white54),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final q = ctrl.text.trim();
+              Navigator.pop(ctx);
+              if (q.isEmpty) return;
+              setState(() => _loadingLyrics = true);
+              final found = await LyricsService.searchLyricsManual(q);
+              if (mounted) {
+                setState(() {
+                  _lyrics = found;
+                  _loadingLyrics = false;
+                });
+              }
+            },
+            child: const Text('Buscar'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -722,15 +764,26 @@ class _PlayerScreenState extends State<PlayerScreen> {
             const SizedBox(height: 12),
             const Text('No se encontró letra para esta canción', style: TextStyle(color: Colors.white70)),
             const SizedBox(height: 12),
-            TextButton(
-              onPressed: () {
-                final current = Provider.of<AudioProvider>(context, listen: false).currentSong;
-                if (current != null) {
-                  _loadedSongKey = null;
-                  _loadLyricsForSong(current);
-                }
-              },
-              child: const Text('Reintentar'),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                TextButton(
+                  onPressed: () {
+                    final current = Provider.of<AudioProvider>(context, listen: false).currentSong;
+                    if (current != null) {
+                      _loadedSongKey = null;
+                      _loadLyricsForSong(current);
+                    }
+                  },
+                  child: const Text('Reintentar'),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.search, size: 16),
+                  label: const Text('Buscar manualmente'),
+                  onPressed: () => _showManualLyricsSearchDialog(),
+                ),
+              ],
             ),
           ],
         ),
