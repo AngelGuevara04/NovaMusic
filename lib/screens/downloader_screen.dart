@@ -128,23 +128,41 @@ class _DownloaderScreenState extends State<DownloaderScreen> {
 
     return Consumer<DownloaderProvider>(
       builder: (context, downloader, child) {
-        return Scaffold(
-          backgroundColor: const Color(0xFF121212),
-          appBar: AppBar(
-            backgroundColor: Colors.transparent,
-            elevation: 0,
-            title: const Text(
-              'Descargas',
-              style: TextStyle(
-                fontSize: 26,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
+        final activeMusicCount = downloader.activeMusicDownloadsCount;
+        return DefaultTabController(
+          length: 2,
+          child: Scaffold(
+            backgroundColor: const Color(0xFF121212),
+            appBar: AppBar(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              title: const Text(
+                'Descargas',
+                style: TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
+                ),
+              ),
+              bottom: TabBar(
+                indicatorColor: Colors.deepPurpleAccent,
+                labelColor: Colors.white,
+                unselectedLabelColor: Colors.white54,
+                tabs: [
+                  const Tab(text: 'Buscar'),
+                  Tab(
+                    text: activeMusicCount > 0
+                        ? 'En progreso ($activeMusicCount)'
+                        : 'En progreso (${downloader.activeDownloads.length})',
+                  ),
+                ],
               ),
             ),
-          ),
-          body: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+            body: TabBarView(
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
                 child: SearchAutocompleteField(
@@ -533,8 +551,97 @@ class _DownloaderScreenState extends State<DownloaderScreen> {
               ),
             ],
           ),
-        );
-      },
-    );
-  }
+          // Tab 2: Descargas de música en progreso / historial
+          Column(
+            children: [
+              if (downloader.activeDownloads.any((t) => !t.isDownloading))
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () => downloader.clearFinishedMusicDownloads(),
+                    icon: const Icon(Icons.clear_all, size: 18, color: Colors.white70),
+                    label: const Text('Limpiar terminadas', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                  ),
+                ),
+              Expanded(
+                child: downloader.activeDownloads.isEmpty
+                    ? const Center(
+                        child: Text(
+                          'No hay descargas de música en progreso.',
+                          style: TextStyle(color: Colors.white54, fontSize: 14),
+                        ),
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.all(12),
+                        itemCount: downloader.activeDownloads.length,
+                        itemBuilder: (context, index) {
+                          final task = downloader.activeDownloads[index];
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1E1E1E),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: task.hasError
+                                    ? Colors.redAccent.withValues(alpha: 0.4)
+                                    : task.isDownloading
+                                        ? Colors.deepPurpleAccent.withValues(alpha: 0.5)
+                                        : Colors.greenAccent.withValues(alpha: 0.4),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      task.hasError
+                                          ? Icons.error_outline
+                                          : task.isDownloading
+                                              ? Icons.downloading_rounded
+                                              : Icons.check_circle_outline,
+                                      color: task.hasError
+                                          ? Colors.redAccent
+                                          : task.isDownloading
+                                              ? Colors.cyanAccent
+                                              : Colors.greenAccent,
+                                      size: 20,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        task.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Text(task.status, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                                if (task.isDownloading) ...[
+                                  const SizedBox(height: 8),
+                                  LinearProgressIndicator(
+                                    value: task.progress >= 0 ? task.progress : null,
+                                    backgroundColor: Colors.white12,
+                                    valueColor: const AlwaysStoppedAnimation<Color>(Colors.deepPurpleAccent),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+},
+);
+}
 }

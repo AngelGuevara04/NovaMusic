@@ -41,10 +41,39 @@ class DownloadTask {
   }
 }
 
+class VideoDownloadJob {
+  final String id;
+  final int notifId;
+  String title;
+  String status;
+  double progress;
+  bool isDownloading;
+  bool hasError;
+  bool cancelRequested;
+  String? savedPath;
+
+  VideoDownloadJob({
+    required this.id,
+    required this.notifId,
+    required this.title,
+    this.status = 'Iniciando...',
+    this.progress = 0.0,
+    this.isDownloading = true,
+    this.hasError = false,
+    this.cancelRequested = false,
+    this.savedPath,
+  });
+}
+
 class DownloaderProvider extends ChangeNotifier {
   final YoutubeExplode _yt = YoutubeExplode();
   final List<DownloadTask> _activeDownloads = [];
+  final List<VideoDownloadJob> _videoDownloads = [];
   final Set<String> _downloadingCloudNormKeys = {};
+
+  List<VideoDownloadJob> get videoDownloads => _videoDownloads;
+  int get activeMusicDownloadsCount => _activeDownloads.where((t) => t.isDownloading).length;
+  int get activeVideoDownloadsCount => _videoDownloads.where((j) => j.isDownloading).length;
   List<Map<String, dynamic>> _audiusResults = [];
   List<Map<String, dynamic>> get audiusResults => _audiusResults;
 
@@ -391,6 +420,325 @@ class DownloaderProvider extends ChangeNotifier {
       body: task.title,
       notificationDetails: details,
     );
+  }
+
+  Future<void> _showVideoProgressNotification(VideoDownloadJob job, int progressPercent, String body) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      final androidDetails = AndroidNotificationDetails(
+        'download_channel',
+        'Descargas Activas',
+        channelDescription: 'Muestra el progreso de tus descargas',
+        importance: Importance.low,
+        priority: Priority.low,
+        onlyAlertOnce: true,
+        showProgress: progressPercent >= 0,
+        indeterminate: progressPercent < 0,
+        maxProgress: 100,
+        progress: progressPercent >= 0 ? progressPercent : 0,
+        icon: '@mipmap/launcher_icon',
+      );
+      await notificationsPlugin.show(
+        id: job.notifId,
+        title: '🎬 ${job.title}',
+        body: body,
+        notificationDetails: NotificationDetails(android: androidDetails),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _showVideoDoneNotification(VideoDownloadJob job, {required bool success}) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      final androidDetails = AndroidNotificationDetails(
+        success ? 'success_channel' : 'error_channel',
+        success ? 'Descargas Completadas' : 'Errores de Descarga',
+        importance: success ? Importance.defaultImportance : Importance.high,
+        priority: success ? Priority.defaultPriority : Priority.high,
+        icon: '@mipmap/launcher_icon',
+      );
+      await notificationsPlugin.show(
+        id: job.notifId,
+        title: success ? '✅ Video descargado' : '❌ Descarga de video cancelada/error',
+        body: job.title,
+        notificationDetails: NotificationDetails(android: androidDetails),
+      );
+    } catch (_) {}
+  }
+
+  void clearFinishedMusicDownloads() {
+    _activeDownloads.removeWhere((t) => !t.isDownloading);
+    notifyListeners();
+  }
+
+  void cancelVideoDownload(String jobId) {
+    final idx = _videoDownloads.indexWhere((j) => j.id == jobId);
+    if (idx != -1) {
+      _videoDownloads[idx].cancelRequested = true;
+      _videoDownloads[idx].isDownloading = false;
+      _videoDownloads[idx].hasError = true;
+      _videoDownloads[idx].status = 'Cancelada por el usuario';
+      notifyListeners();
+      unawaited(notificationsPlugin.cancel(id: _videoDownloads[idx].notifId));
+    }
+  }
+
+  void clearFinishedVideoDownloads() {
+    _videoDownloads.removeWhere((j) => !j.isDownloading);
+    notifyListeners();
+  }
+
+  Future<void> startVideoDownload({
+    required String url,
+    required String titleHint,
+    required String quality,
+  }) async {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final job = VideoDownloadJob(
+      id: nowMs.toString(),
+      notifId: (nowMs % 100000) + 200000,
+      title: titleHint,
+      status: 'Preparando descarga (${quality}p)...',
+      progress: -1.0,
+    );
+    _videoDownloads.insert(0, job);
+    notifyListeners();
+
+    await _showVideoProgressNotification(job, -1, 'Preparando video (${quality}p)...');
+
+    if (kIsWeb) {
+      await _downloadVideoOnPc(job, url, quality);
+    } else {
+      await _downloadVideoOnAndroid(job, url, quality);
+    }
+  }
+
+  Future<void> _downloadVideoOnPc(VideoDownloadJob job, String url, String quality) async {
+    try {
+      job.progress = -1.0;
+      job.status = 'Descargando MP4 en Videos/NovaMusic...';
+      notifyListeners();
+
+      final uri = Uri.parse(
+        '/api/download-video?url=${Uri.encodeComponent(url)}&quality=${Uri.encodeComponent(quality)}&title=${Uri.encodeComponent(job.title)}',
+      );
+      final res = await http.get(uri).timeout(const Duration(minutes: 5));
+      if (job.cancelRequested) return;
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map && data['ok'] == true) {
+          job.title = (data['filename'] ?? job.title).toString();
+          job.savedPath = (data['path'] ?? '').toString();
+          job.progress = 1.0;
+          job.isDownloading = false;
+          job.status = 'Guardado en Videos/NovaMusic';
+          notifyListeners();
+          return;
+        }
+      }
+      throw Exception('HTTP ${res.statusCode}');
+    } catch (e) {
+      if (!job.cancelRequested) {
+        job.isDownloading = false;
+        job.hasError = true;
+        job.status = 'Error al descargar video ($e)';
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<String> _getAndroidVideoDirectory() async {
+    if (Platform.isAndroid) {
+      if (!await Permission.storage.isGranted) {
+        await Permission.storage.request();
+      }
+      if (!await Permission.manageExternalStorage.isGranted) {
+        await Permission.manageExternalStorage.request();
+      }
+    }
+    final moviesDir = Directory('/storage/emulated/0/Movies/NovaMusic');
+    try {
+      if (!await moviesDir.exists()) {
+        await moviesDir.create(recursive: true);
+      }
+      return moviesDir.path;
+    } catch (_) {
+      final dlDir = Directory('/storage/emulated/0/Download/NovaMusic_Videos');
+      if (!await dlDir.exists()) {
+        await dlDir.create(recursive: true);
+      }
+      return dlDir.path;
+    }
+  }
+
+  Future<void> _downloadVideoOnAndroid(VideoDownloadJob job, String url, String quality) async {
+    File? tempVideo;
+    File? tempAudio;
+    File? tempMerged;
+    try {
+      final video = await _yt.videos.get(url).timeout(const Duration(seconds: 12));
+      if (job.cancelRequested) return;
+      job.title = video.title;
+      job.status = 'Obteniendo calidades disponibles...';
+      notifyListeners();
+      await _showVideoProgressNotification(job, -1, 'Obteniendo calidades...');
+
+      final manifest = await _fetchManifestSafely(video.id);
+      if (job.cancelRequested) return;
+
+      final targetHeight = int.tryParse(quality) ?? 720;
+      final tempDir = await getTemporaryDirectory();
+      final safeName = '${video.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')}.mp4';
+      final destDir = await _getAndroidVideoDirectory();
+      final destPath = '$destDir/$safeName';
+
+      MuxedStreamInfo? chosenMuxed;
+      if (manifest.muxed.isNotEmpty) {
+        final muxedList = manifest.muxed.toList()
+          ..sort((a, b) => a.videoResolution.height.compareTo(b.videoResolution.height));
+        chosenMuxed = muxedList.lastWhere(
+          (m) => m.videoResolution.height <= targetHeight,
+          orElse: () => muxedList.first,
+        );
+      }
+
+      final bool needsSeparateMerge = targetHeight >= 1080 &&
+          (chosenMuxed == null || chosenMuxed.videoResolution.height < 1080) &&
+          manifest.videoOnly.isNotEmpty &&
+          manifest.audioOnly.isNotEmpty;
+
+      int lastNotifPct = -1;
+      if (!needsSeparateMerge && chosenMuxed != null) {
+        final stream = _yt.videos.streamsClient.get(chosenMuxed);
+        tempVideo = File('${tempDir.path}/${job.id}_muxed.mp4');
+        final sink = tempVideo.openWrite();
+        final totalBytes = chosenMuxed.size.totalBytes;
+        int received = 0;
+
+        await for (final chunk in stream.timeout(const Duration(seconds: 20))) {
+          if (job.cancelRequested) {
+            await sink.close();
+            return;
+          }
+          received += chunk.length;
+          sink.add(chunk);
+          if (totalBytes > 0) {
+            job.progress = (received / totalBytes).clamp(0.0, 0.95);
+            final pct = (job.progress * 100).toInt();
+            job.status = 'Descargando ${chosenMuxed.videoResolution.height}p ($pct%)...';
+            if (pct - lastNotifPct >= 5) {
+              lastNotifPct = pct;
+              notifyListeners();
+              unawaited(_showVideoProgressNotification(job, pct, job.status));
+            }
+          }
+        }
+        await sink.close();
+        await tempVideo.copy(destPath);
+      } else if (manifest.videoOnly.isNotEmpty && manifest.audioOnly.isNotEmpty) {
+        final vList = manifest.videoOnly.where((v) => v.container.name.toLowerCase() == 'mp4').toList();
+        final vPool = vList.isNotEmpty ? vList : manifest.videoOnly.toList();
+        vPool.sort((a, b) => a.videoResolution.height.compareTo(b.videoResolution.height));
+        final chosenVideo = vPool.lastWhere(
+          (v) => v.videoResolution.height <= targetHeight,
+          orElse: () => vPool.first,
+        );
+        final aList = manifest.audioOnly.where((a) => a.container.name.toLowerCase() == 'mp4').toList();
+        final chosenAudio = aList.isNotEmpty
+            ? aList.withHighestBitrate()
+            : manifest.audioOnly.withHighestBitrate();
+
+        tempVideo = File('${tempDir.path}/${job.id}_v.${chosenVideo.container.name}');
+        tempAudio = File('${tempDir.path}/${job.id}_a.${chosenAudio.container.name}');
+        tempMerged = File('${tempDir.path}/${job.id}_out.mp4');
+
+        final totalBytes = chosenVideo.size.totalBytes + chosenAudio.size.totalBytes;
+        int received = 0;
+
+        final vSink = tempVideo.openWrite();
+        await for (final chunk in _yt.videos.streamsClient.get(chosenVideo).timeout(const Duration(seconds: 20))) {
+          if (job.cancelRequested) {
+            await vSink.close();
+            return;
+          }
+          received += chunk.length;
+          vSink.add(chunk);
+          if (totalBytes > 0) {
+            job.progress = (received / totalBytes * 0.85).clamp(0.0, 0.85);
+            final pct = (job.progress * 100).toInt();
+            job.status = 'Descargando video ${chosenVideo.videoResolution.height}p ($pct%)...';
+            if (pct - lastNotifPct >= 5) {
+              lastNotifPct = pct;
+              notifyListeners();
+              unawaited(_showVideoProgressNotification(job, pct, job.status));
+            }
+          }
+        }
+        await vSink.close();
+
+        final aSink = tempAudio.openWrite();
+        await for (final chunk in _yt.videos.streamsClient.get(chosenAudio).timeout(const Duration(seconds: 20))) {
+          if (job.cancelRequested) {
+            await aSink.close();
+            return;
+          }
+          received += chunk.length;
+          aSink.add(chunk);
+          if (totalBytes > 0) {
+            job.progress = (received / totalBytes * 0.85).clamp(0.0, 0.85);
+            final pct = (job.progress * 100).toInt();
+            job.status = 'Descargando audio ($pct%)...';
+            if (pct - lastNotifPct >= 5) {
+              lastNotifPct = pct;
+              notifyListeners();
+              unawaited(_showVideoProgressNotification(job, pct, job.status));
+            }
+          }
+        }
+        await aSink.close();
+
+        job.progress = 0.9;
+        job.status = 'Combinando video y audio...';
+        notifyListeners();
+        unawaited(_showVideoProgressNotification(job, 90, job.status));
+
+        final session = await FFmpegKit.execute(
+          '-y -i "${tempVideo.path}" -i "${tempAudio.path}" -c:v copy -c:a aac "${tempMerged.path}"',
+        );
+        final rc = await session.getReturnCode();
+        if (!ReturnCode.isSuccess(rc) || !await tempMerged.exists()) {
+          throw Exception('Error combinando video/audio');
+        }
+        await tempMerged.copy(destPath);
+      } else {
+        throw Exception('No hay streams de video disponibles');
+      }
+
+      try {
+        await MediaScanner.loadMedia(path: destPath);
+      } catch (_) {}
+
+      job.progress = 1.0;
+      job.isDownloading = false;
+      job.savedPath = destPath;
+      job.status = 'Guardado en Movies/NovaMusic';
+      notifyListeners();
+      await _showVideoDoneNotification(job, success: true);
+    } catch (e) {
+      if (!job.cancelRequested) {
+        job.isDownloading = false;
+        job.hasError = true;
+        job.status = 'Error al descargar video';
+        notifyListeners();
+        await _showVideoDoneNotification(job, success: false);
+      }
+    } finally {
+      for (final f in [tempVideo, tempAudio, tempMerged]) {
+        if (f != null && await f.exists()) {
+          await f.delete().catchError((_) => f);
+        }
+      }
+    }
   }
 
   Future<void> searchYoutube(String query) async {
