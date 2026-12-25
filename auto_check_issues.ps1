@@ -10,9 +10,11 @@ $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";"
 
 $repo = "AngelGuevara04/NovaMusic"
 $projectDir = "c:\Users\ajgm1\.gemini\antigravity\scratch\NovaMusic"
-$conversationId = "6b67ec46-549a-4507-814f-0e9147ae60ed"
+$projectId = "e2f65e78-cfae-4459-a2f0-54468df2ae5f"
 $agentApi = "C:\Users\ajgm1\.gemini\antigravity\bin\agentapi.bat"
 $antigravityExe = "$env:LOCALAPPDATA\Programs\Antigravity\Antigravity.exe"
+
+Set-Location -Path $projectDir -ErrorAction SilentlyContinue
 
 $supabaseUrl = "https://pqvlwcqfjqrukgvwfhnh.supabase.co/rest/v1/app_suggestions?status=eq.pending&order=created_at.asc"
 $supabaseKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBxdmx3Y3FmanFydWtndndmaG5oIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI5MjQ5MzYsImV4cCI6MjA5ODUwMDkzNn0.F1AYU6R5ri3DnZEdfsHA9dTRbZXEpNdjalZWd5nfWp8"
@@ -151,23 +153,97 @@ $promptText = $reportLines -join "`n"
 $reportFile = Join-Path $projectDir "INCIDENCIAS_PENDIENTES.md"
 Set-Content -Path $reportFile -Value $promptText -Encoding UTF8
 
-# Abrir la ventana de Antigravity en el proyecto NovaMusic si no esta abierta
-if (Test-Path $antigravityExe) {
-    Start-Process -FilePath $antigravityExe -ArgumentList "`"$projectDir`""
-    Start-Sleep -Seconds 15
+# Copiar el reporte al portapapeles para pegarlo con Ctrl+V si hace falta
+try {
+    Set-Clipboard -Value $promptText -ErrorAction Stop
+} catch {
+    Write-CheckLog "Aviso: no se pudo copiar al portapapeles: $_"
 }
 
-# Enviar mensaje directo a la conversacion del proyecto en Antigravity usando agentapi.bat
-if (Test-Path $agentApi) {
-    Write-Host "Enviando instrucciones automaticas a la conversacion de NovaMusic en Antigravity..." -ForegroundColor Cyan
-    & $agentApi send-message --title="[Auto-Resolucion] Sugerencias e Incidencias de NovaMusic" $conversationId $promptText
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Creando nueva conversacion automatica en Antigravity..." -ForegroundColor Yellow
-        & $agentApi new-conversation --title="[Auto-Resolucion] Sugerencias e Incidencias de NovaMusic" $promptText
+$conversationCreated = $false
+$convTitle = "[NovaMusic] Revisión de Incidencias Pendientes"
+
+# 1. Si estamos dentro de una sesion/automatizacion de Antigravity (API disponible), crear conversacion directamente en el proyecto NovaMusic
+if (-not [string]::IsNullOrWhiteSpace($env:ANTIGRAVITY_LS_ADDRESS) -and -not [string]::IsNullOrWhiteSpace($env:ANTIGRAVITY_CSRF_TOKEN)) {
+    try {
+        $apiHeaders = @{
+            "Content-Type"             = "application/json"
+            "Connect-Protocol-Version" = "1"
+            "x-antigravity-csrf-token" = $env:ANTIGRAVITY_CSRF_TOKEN
+        }
+        $bodyObj = @{
+            projectId = $projectId
+            title     = $convTitle
+            model     = "flash"
+            tags      = @("novamusic", "incidencias")
+            prompt    = @(@{ text = $promptText })
+        }
+        $bodyJson = $bodyObj | ConvertTo-Json -Depth 6
+        $resp = Invoke-RestMethod -Method Post `
+            -Uri "http://$($env:ANTIGRAVITY_LS_ADDRESS)/product.v1.ConversationService/CreateConversation" `
+            -Headers $apiHeaders `
+            -Body ([System.Text.Encoding]::UTF8.GetBytes($bodyJson)) `
+            -TimeoutSec 20
+        if ($resp -and $resp.conversation -and $resp.conversation.id) {
+            $conversationCreated = $true
+            Write-CheckLog "Conversacion creada en proyecto NovaMusic ($($resp.conversation.id)) para: $currentIds"
+            Write-Host "¡Conversacion creada en NovaMusic ($($resp.conversation.id))!" -ForegroundColor Green
+        }
+    } catch {
+        Write-CheckLog "Error al crear conversacion via ConversationService: $_"
     }
-    Set-Content -Path $notifiedFile -Value $currentIds -Encoding UTF8 -ErrorAction SilentlyContinue
-    Write-CheckLog "Notificacion enviada a Antigravity para: $currentIds"
-    Write-Host "¡Notificacion enviada con exito a Antigravity!" -ForegroundColor Green
+
+    # Respaldo con agentapi.bat new-conversation solo si el API local existe
+    if (-not $conversationCreated -and (Test-Path $agentApi)) {
+        $apiOut = & $agentApi new-conversation --title=$convTitle -- $promptText 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            $conversationCreated = $true
+            Write-CheckLog "Conversacion creada via agentapi new-conversation para: $currentIds"
+            Write-Host "¡Conversacion creada via agentapi!" -ForegroundColor Green
+        } else {
+            Write-CheckLog "Error en agentapi new-conversation (exit=$LASTEXITCODE): $($apiOut -join ' ')"
+            Write-Host "Error en agentapi new-conversation (exit=$LASTEXITCODE): $($apiOut -join ' ')" -ForegroundColor Red
+        }
+    }
 } else {
-    Write-Host "No se encontro agentapi.bat en $agentApi" -ForegroundColor Red
+    Write-CheckLog "Ejecucion externa a Antigravity (ANTIGRAVITY_LS_ADDRESS no definida): abriendo Antigravity con INCIDENCIAS_PENDIENTES.md y copiando prompt al portapapeles."
+}
+
+# 2. Abrir Antigravity en el proyecto NovaMusic mostrando directamente INCIDENCIAS_PENDIENTES.md
+$appOpened = $false
+if (Test-Path $antigravityExe) {
+    try {
+        Start-Process -FilePath $antigravityExe -ArgumentList "`"$projectDir`"", "`"$reportFile`""
+        $appOpened = $true
+    } catch {
+        Write-CheckLog "Error al abrir Antigravity.exe: $_"
+    }
+} else {
+    Write-CheckLog "No se encontro Antigravity.exe en $antigravityExe"
+}
+
+# 3. Mostrar aviso visible en Windows cuando no se pudo crear la conversacion automaticamente
+if (-not $conversationCreated) {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        $balloon = New-Object System.Windows.Forms.NotifyIcon
+        $balloon.Icon = [System.Drawing.SystemIcons]::Information
+        $balloon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+        $balloon.BalloonTipTitle = "NovaMusic: $totalPending incidencia(s) pendiente(s)"
+        $balloon.BalloonTipText = "Se abrio INCIDENCIAS_PENDIENTES.md y se copio el reporte al portapapeles. Pega con Ctrl+V en un chat de NovaMusic."
+        $balloon.Visible = $true
+        $balloon.ShowBalloonTip(10000)
+        Start-Sleep -Seconds 3
+        $balloon.Dispose()
+    } catch {
+        Write-CheckLog "Aviso: no se pudo mostrar notificacion de Windows: $_"
+    }
+    Write-Host "Reporte guardado en $reportFile y copiado al portapapeles. Pega con Ctrl+V en una conversacion de NovaMusic." -ForegroundColor Yellow
+}
+
+# Solo marcar como notificado si realmente se creo la conversacion o se abrio el reporte en Antigravity
+if ($conversationCreated -or $appOpened) {
+    Set-Content -Path $notifiedFile -Value $currentIds -Encoding UTF8 -ErrorAction SilentlyContinue
+} else {
+    Write-CheckLog "No se marco .last_notified_issues.txt porque no se pudo notificar ni abrir Antigravity."
 }

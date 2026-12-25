@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -158,6 +159,74 @@ class MainActivity : AudioServiceActivity() {
                     } else {
                         result.error("INVALID_ARG", "filePath is required", null)
                     }
+                }
+                "shareText" -> {
+                    val text = call.argument<String>("text")
+                    val subject = call.argument<String>("subject") ?: "NovaMusic"
+                    val chooserTitle = call.argument<String>("chooserTitle") ?: "Compartir NovaMusic"
+                    if (text != null && text.isNotEmpty()) {
+                        try {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, subject)
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            val chooser = Intent.createChooser(sendIntent, chooserTitle)
+                            startActivity(chooser)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("SHARE_ERROR", e.localizedMessage, null)
+                        }
+                    } else {
+                        result.error("INVALID_ARG", "text is required", null)
+                    }
+                }
+                "shareInstalledApk" -> {
+                    val versionLabel = call.argument<String>("version") ?: ""
+                    Thread {
+                        try {
+                            val sourceApk = File(applicationInfo.sourceDir)
+                            if (!sourceApk.exists()) {
+                                runOnUiThread {
+                                    result.error("APK_NOT_FOUND", "Installed APK not found", null)
+                                }
+                                return@Thread
+                            }
+                            val safeVer = versionLabel.replace(Regex("[^a-zA-Z0-9._+-]"), "")
+                            val fileName = if (safeVer.isNotEmpty()) "NovaMusic-v$safeVer.apk" else "NovaMusic.apk"
+                            val outFile = File(cacheDir, fileName)
+                            if (!outFile.exists() || outFile.length() != sourceApk.length()) {
+                                sourceApk.inputStream().use { input ->
+                                    outFile.outputStream().use { output ->
+                                        input.copyTo(output, bufferSize = 65536)
+                                    }
+                                }
+                            }
+                            val apkUri = FileProvider.getUriForFile(
+                                this,
+                                "${applicationContext.packageName}.fileprovider",
+                                outFile
+                            )
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/vnd.android.package-archive"
+                                putExtra(Intent.EXTRA_STREAM, apkUri)
+                                putExtra(Intent.EXTRA_SUBJECT, "NovaMusic APK")
+                                clipData = ClipData.newRawUri("NovaMusic APK", apkUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            val chooser = Intent.createChooser(sendIntent, "Enviar NovaMusic por...").apply {
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runOnUiThread {
+                                startActivity(chooser)
+                                result.success(true)
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                result.error("SHARE_APK_ERROR", e.localizedMessage, null)
+                            }
+                        }
+                    }.start()
                 }
                 else -> result.notImplemented()
             }

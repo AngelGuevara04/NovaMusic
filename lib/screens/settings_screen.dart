@@ -1,4 +1,5 @@
 import '../widgets/suggestion_dialog.dart';
+import '../widgets/share_app_dialog.dart';
 import '../widgets/password_dialogs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -517,6 +518,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           );
                         },
                       ),
+                      if (!kIsWeb) ...[
+                        const Divider(color: Colors.white12, height: 1),
+                        ListTile(
+                          leading: const Icon(Icons.share_rounded, color: Colors.cyanAccent),
+                          title: const Text('Compartir NovaMusic', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                          subtitle: const Text(
+                            'Copia el enlace de descarga o envíala por WhatsApp y otras apps',
+                            style: TextStyle(color: Color(0xFFDDDDDD), fontSize: 13),
+                          ),
+                          trailing: const Icon(Icons.chevron_right, color: Colors.white38),
+                          onTap: () => showShareAppDialog(context),
+                        ),
+                      ],
                       const Divider(color: Colors.white12, height: 1),
                       ListTile(
                         leading: const Icon(Icons.lightbulb_outline, color: Colors.amberAccent),

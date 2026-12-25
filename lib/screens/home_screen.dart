@@ -1,6 +1,7 @@
 import 'playlists_screen.dart';
 import 'cloud_backup_screen.dart';
 import '../widgets/suggestion_dialog.dart';
+import '../widgets/share_app_dialog.dart';
 import '../widgets/password_dialogs.dart';
 import '../widgets/device_output_dialog.dart';
 import '../widgets/song_artwork.dart';
@@ -505,6 +506,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       context,
                       MaterialPageRoute(builder: (context) => const VideoDownloaderScreen()),
                     );
+                  } else if (result == 'share_app') {
+                    showShareAppDialog(context);
                   } else if (result == 'settings') {
                     Navigator.push(
                       context,
@@ -576,6 +579,17 @@ class _HomeScreenState extends State<HomeScreen> {
                       ],
                     ),
                   ),
+                  if (!kIsWeb)
+                    const PopupMenuItem<String>(
+                      value: 'share_app',
+                      child: Row(
+                        children: [
+                          Icon(Icons.share_rounded, color: Colors.cyanAccent, size: 20),
+                          SizedBox(width: 12),
+                          Text('Compartir aplicación', style: TextStyle(color: Colors.white, fontSize: 14)),
+                        ],
+                      ),
+                    ),
                   const PopupMenuDivider(),
                   const PopupMenuItem<String>(
                     value: 'settings',

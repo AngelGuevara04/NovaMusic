@@ -26,9 +26,12 @@ class ReleaseInfo {
 }
 
 class UpdaterService {
-  static const String currentVersion = '1.0.0+56';
+  static const String currentVersion = '1.0.0+57';
   static const String repoOwner = 'AngelGuevara04';
   static const String repoName = 'NovaMusic';
+  static const String latestReleaseUrl = 'https://github.com/$repoOwner/$repoName/releases/latest';
+  static const String latestApkDownloadUrl =
+      'https://github.com/$repoOwner/$repoName/releases/latest/download/app-release.apk';
   static const MethodChannel _channel = MethodChannel('com.ajgm1.music/updater');
   static bool _checkedThisSession = false;
 
@@ -346,6 +349,40 @@ class UpdaterService {
       return result ?? false;
     } catch (e) {
       debugPrint('Error invoking installApk: $e');
+      return false;
+    }
+  }
+
+  /// Abre el menú nativo de compartir en Android para enviar el enlace de descarga de NovaMusic.
+  static Future<bool> shareAppText(
+    String text, {
+    String subject = 'Descarga NovaMusic',
+    String chooserTitle = 'Compartir NovaMusic',
+  }) async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      final result = await _channel.invokeMethod<bool>('shareText', {
+        'text': text,
+        'subject': subject,
+        'chooserTitle': chooserTitle,
+      });
+      return result ?? false;
+    } catch (e) {
+      debugPrint('Error invoking shareText: $e');
+      return false;
+    }
+  }
+
+  /// Comparte directamente el archivo APK instalado de NovaMusic mediante el menú nativo de Android.
+  static Future<bool> shareInstalledApk() async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      final result = await _channel.invokeMethod<bool>('shareInstalledApk', {
+        'version': currentVersion,
+      });
+      return result ?? false;
+    } catch (e) {
+      debugPrint('Error invoking shareInstalledApk: $e');
       return false;
     }
   }
