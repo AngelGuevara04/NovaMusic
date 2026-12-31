@@ -35,7 +35,9 @@ Future<void> main() async {
         androidShowNotificationBadge: true,
         androidStopForegroundOnPause: false,
         androidNotificationIcon: 'mipmap/ic_launcher',
-        notificationColor: const Color(0xFF7C4DFF),
+        notificationColor: ThemeProvider.isChristmasSeason()
+            ? const Color(0xFFD32F2F)
+            : const Color(0xFF7C4DFF),
       );
 
       final session = await AudioSession.instance;
@@ -89,8 +91,14 @@ class MyApp extends StatelessWidget {
           title: 'NovaMusic',
           debugShowCheckedModeBanner: false,
           themeMode: themeProvider.themeMode,
-          theme: ThemeProvider.buildLightTheme(context),
-          darkTheme: ThemeProvider.buildDarkTheme(context),
+          theme: ThemeProvider.buildLightTheme(
+            context,
+            christmas: themeProvider.isChristmasActiveNow,
+          ),
+          darkTheme: ThemeProvider.buildDarkTheme(
+            context,
+            christmas: themeProvider.isChristmasActiveNow,
+          ),
           home: initialUser != null && initialUser!.isNotEmpty ? const HomeScreen() : const LoginScreen(),
         );
       },

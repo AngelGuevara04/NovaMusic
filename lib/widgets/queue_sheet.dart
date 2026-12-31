@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/audio_provider.dart';
+import '../providers/theme_provider.dart';
 import 'song_artwork.dart';
 
 void showQueueBottomSheet(BuildContext context) {
+  final isDark = Theme.of(context).brightness == Brightness.dark;
   showModalBottomSheet(
     context: context,
-    backgroundColor: const Color(0xFF181818),
+    backgroundColor: isDark ? const Color(0xFF161A18) : Colors.white,
     isScrollControlled: true,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -14,14 +16,19 @@ void showQueueBottomSheet(BuildContext context) {
     builder: (ctx) {
       return DraggableScrollableSheet(
         expand: false,
-        initialChildSize: 0.72,
-        minChildSize: 0.4,
+        initialChildSize: 0.76,
+        minChildSize: 0.42,
         maxChildSize: 0.92,
         builder: (_, scrollController) {
           return Consumer<AudioProvider>(
             builder: (context, provider, _) {
               final current = provider.currentSong;
               final queue = provider.upNextQueue;
+              final upcoming = provider.upcomingAutoSongs;
+              final primary = Theme.of(context).primaryColor;
+              final accent = ThemeProvider.accentColor(context);
+              final cardBg = Theme.of(context).cardColor;
+              final onSurface = Theme.of(context).colorScheme.onSurface;
 
               return Column(
                 children: [
@@ -30,7 +37,7 @@ void showQueueBottomSheet(BuildContext context) {
                     width: 40,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: Colors.white24,
+                      color: onSurface.withValues(alpha: 0.22),
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
@@ -38,12 +45,12 @@ void showQueueBottomSheet(BuildContext context) {
                     padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
                     child: Row(
                       children: [
-                        const Icon(Icons.queue_music_rounded, color: Color(0xFFB388FF)),
+                        Icon(Icons.queue_music_rounded, color: accent),
                         const SizedBox(width: 10),
-                        const Expanded(
+                        Expanded(
                           child: Text(
                             'Cola de reproducción',
-                            style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                            style: TextStyle(color: onSurface, fontSize: 18, fontWeight: FontWeight.bold),
                           ),
                         ),
                         if (queue.isNotEmpty)
@@ -55,24 +62,29 @@ void showQueueBottomSheet(BuildContext context) {
                       ],
                     ),
                   ),
-                  const Divider(color: Colors.white12, height: 1),
+                  Divider(color: onSurface.withValues(alpha: 0.1), height: 1),
                   Expanded(
                     child: ListView(
                       controller: scrollController,
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                       children: [
                         if (current != null) ...[
-                          const Text(
+                          Text(
                             'REPRODUCIENDO AHORA',
-                            style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.9),
+                            style: TextStyle(
+                              color: onSurface.withValues(alpha: 0.55),
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.9,
+                            ),
                           ),
                           const SizedBox(height: 8),
                           Container(
                             padding: const EdgeInsets.all(10),
                             decoration: BoxDecoration(
-                              color: Colors.deepPurpleAccent.withValues(alpha: 0.16),
+                              color: primary.withValues(alpha: 0.16),
                               borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: Colors.deepPurpleAccent.withValues(alpha: 0.45)),
+                              border: Border.all(color: primary.withValues(alpha: 0.45)),
                             ),
                             child: Row(
                               children: [
@@ -92,18 +104,18 @@ void showQueueBottomSheet(BuildContext context) {
                                         current.title,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(color: Color(0xFFB388FF), fontWeight: FontWeight.bold, fontSize: 14),
+                                        style: TextStyle(color: accent, fontWeight: FontWeight.bold, fontSize: 14),
                                       ),
                                       Text(
                                         current.artist ?? 'Artista desconocido',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(color: Colors.white70, fontSize: 12),
+                                        style: TextStyle(color: onSurface.withValues(alpha: 0.72), fontSize: 12),
                                       ),
                                     ],
                                   ),
                                 ),
-                                const Icon(Icons.graphic_eq, color: Color(0xFFB388FF), size: 22),
+                                Icon(Icons.graphic_eq, color: accent, size: 22),
                               ],
                             ),
                           ),
@@ -113,37 +125,39 @@ void showQueueBottomSheet(BuildContext context) {
                           children: [
                             Text(
                               'A CONTINUACIÓN (${queue.length})',
-                              style: const TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.9),
+                              style: TextStyle(
+                                color: onSurface.withValues(alpha: 0.55),
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 0.9,
+                              ),
                             ),
                             const Spacer(),
-                            if (queue.length > 1)
-                              const Text(
-                                'Mantén y arrastra para ordenar',
-                                style: TextStyle(color: Colors.white38, fontSize: 11),
+                            if (queue.isNotEmpty)
+                              Text(
+                                queue.length > 1 ? 'Toca para reproducir • Arrastra ≡' : 'Toca para reproducir',
+                                style: TextStyle(color: onSurface.withValues(alpha: 0.42), fontSize: 11),
                               ),
                           ],
                         ),
                         const SizedBox(height: 8),
                         if (queue.isEmpty)
                           Container(
-                            padding: const EdgeInsets.all(20),
+                            padding: const EdgeInsets.all(16),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF202020),
+                              color: cardBg,
                               borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: onSurface.withValues(alpha: 0.08)),
                             ),
-                            child: const Column(
+                            child: Row(
                               children: [
-                                Icon(Icons.playlist_play_rounded, color: Colors.white24, size: 42),
-                                SizedBox(height: 8),
-                                Text(
-                                  'Tu cola manual está vacía',
-                                  style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600, fontSize: 14),
-                                ),
-                                SizedBox(height: 4),
-                                Text(
-                                  'Toca el menú (⋮) de cualquier canción y elige "Reproducir a continuación" o "Agregar a la cola".',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(color: Colors.white54, fontSize: 12),
+                                Icon(Icons.playlist_play_rounded, color: onSurface.withValues(alpha: 0.3), size: 32),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    'Agrega canciones desde (⋮) o toca "+" abajo para armar tu cola personalizada.',
+                                    style: TextStyle(color: onSurface.withValues(alpha: 0.65), fontSize: 12.5),
+                                  ),
                                 ),
                               ],
                             ),
@@ -151,6 +165,7 @@ void showQueueBottomSheet(BuildContext context) {
                         else
                           ReorderableListView.builder(
                             shrinkWrap: true,
+                            buildDefaultDragHandles: false,
                             physics: const NeverScrollableScrollPhysics(),
                             itemCount: queue.length,
                             onReorder: (oldIndex, newIndex) => provider.reorderQueue(oldIndex, newIndex),
@@ -160,11 +175,15 @@ void showQueueBottomSheet(BuildContext context) {
                                 key: ValueKey('q_${qSong.id}_$i'),
                                 margin: const EdgeInsets.only(bottom: 8),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF222222),
+                                  color: cardBg,
                                   borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: primary.withValues(alpha: 0.2)),
                                 ),
                                 child: ListTile(
                                   contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                                  onTap: () {
+                                    provider.playFromQueue(i);
+                                  },
                                   leading: SongArtworkWidget(
                                     song: qSong,
                                     size: 42,
@@ -175,29 +194,103 @@ void showQueueBottomSheet(BuildContext context) {
                                     qSong.title,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+                                    style: TextStyle(color: onSurface, fontSize: 14, fontWeight: FontWeight.w600),
                                   ),
                                   subtitle: Text(
                                     qSong.artist ?? 'Artista desconocido',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(color: Colors.white54, fontSize: 12),
+                                    style: TextStyle(color: onSurface.withValues(alpha: 0.58), fontSize: 12),
                                   ),
                                   trailing: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       IconButton(
-                                        icon: const Icon(Icons.close, color: Colors.white54, size: 18),
+                                        icon: Icon(Icons.close, color: onSurface.withValues(alpha: 0.55), size: 18),
                                         tooltip: 'Quitar de la cola',
                                         onPressed: () => provider.removeFromQueue(i),
                                       ),
-                                      const Icon(Icons.drag_handle, color: Colors.white38),
+                                      ReorderableDragStartListener(
+                                        index: i,
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(6.0),
+                                          child: Icon(Icons.drag_handle, color: onSurface.withValues(alpha: 0.45)),
+                                        ),
+                                      ),
                                     ],
                                   ),
                                 ),
                               );
                             },
                           ),
+                        if (upcoming.isNotEmpty) ...[
+                          const SizedBox(height: 18),
+                          Row(
+                            children: [
+                              Text(
+                                'PRÓXIMAS DE TU LISTA',
+                                style: TextStyle(
+                                  color: onSurface.withValues(alpha: 0.55),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.9,
+                                ),
+                              ),
+                              const Spacer(),
+                              Text(
+                                'Toca para saltar directo',
+                                style: TextStyle(color: onSurface.withValues(alpha: 0.4), fontSize: 11),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          ...upcoming.map((uSong) {
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 6),
+                              decoration: BoxDecoration(
+                                color: cardBg.withValues(alpha: 0.72),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                                onTap: () => provider.playSongObject(uSong),
+                                leading: SongArtworkWidget(
+                                  song: uSong,
+                                  size: 40,
+                                  borderRadius: 8,
+                                  isCloud: provider.isCloudSong(uSong),
+                                ),
+                                title: Text(
+                                  uSong.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: onSurface, fontSize: 13.5, fontWeight: FontWeight.w500),
+                                ),
+                                subtitle: Text(
+                                  uSong.artist ?? 'Artista desconocido',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: onSurface.withValues(alpha: 0.55), fontSize: 11.5),
+                                ),
+                                trailing: IconButton(
+                                  tooltip: 'Subir a la cola',
+                                  icon: Icon(Icons.queue_play_next_rounded, color: accent, size: 20),
+                                  onPressed: () {
+                                    provider.addToQueue(uSong);
+                                    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('Agregada a la cola: ${uSong.title}'),
+                                        duration: const Duration(seconds: 1),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            );
+                          }),
+                        ],
                       ],
                     ),
                   ),

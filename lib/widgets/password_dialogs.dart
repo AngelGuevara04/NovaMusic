@@ -1,7 +1,10 @@
+﻿import 'dart:async';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../services/device_security_service.dart';
 
 class PasswordValidator {
   static String hash(String input) {
@@ -211,6 +214,7 @@ Future<void> showForgotPasswordDialog(BuildContext context, {String initialUsern
               }
 
               await supabase.from('user_preferences').update(updateData).eq('username', username);
+              await DeviceSecurityService.savePassword(username, newPass);
 
               if (ctx.mounted) {
                 Navigator.pop(ctx);
@@ -402,6 +406,438 @@ Future<void> showForgotPasswordDialog(BuildContext context, {String initialUsern
   );
 }
 
+/// Verifica que el usuario actual es el dueño del dispositivo usando el bloqueo nativo de Android
+/// (huella, rostro, PIN o patrón). Si el dispositivo no tiene bloqueo o estamos en PC/Web,
+/// solicita verificar la identidad con el PIN de recuperación o contraseña de la cuenta.
+Future<bool> verifyDeviceOwnerOrAccount(
+  BuildContext context, {
+  required String username,
+  required String title,
+  required String subtitle,
+}) async {
+  final result = await DeviceSecurityService.authenticateDeviceOwner(
+    title: title,
+    subtitle: subtitle,
+  );
+  if (result == DeviceOwnerAuthResult.authenticated) {
+    return true;
+  }
+  if (result == DeviceOwnerAuthResult.cancelled) {
+    return false;
+  }
+
+  // Fallback cuando no hay bloqueo de pantalla o estamos en PC/Web
+  if (!context.mounted) return false;
+  final inputCtrl = TextEditingController();
+  bool obscure = true;
+  bool checking = false;
+  String? err;
+
+  final ok = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) {
+      return StatefulBuilder(
+        builder: (context, setState) {
+          Future<void> verify() async {
+            final raw = inputCtrl.text.trim();
+            if (raw.isEmpty) {
+              setState(() => err = 'Ingresa tu contraseña o PIN de recuperación');
+              return;
+            }
+            setState(() {
+              checking = true;
+              err = null;
+            });
+            try {
+              final row = await Supabase.instance.client
+                  .from('user_preferences')
+                  .select('password_hash, recovery_pin_hash')
+                  .eq('username', username)
+                  .maybeSingle();
+              final enteredHash = PasswordValidator.hash(raw);
+              final passHash = (row?['password_hash'] ?? '').toString();
+              final pinHash = (row?['recovery_pin_hash'] ?? '').toString();
+              if ((passHash.isNotEmpty && enteredHash == passHash) ||
+                  (pinHash.isNotEmpty && enteredHash == pinHash)) {
+                if (enteredHash == passHash) {
+                  await DeviceSecurityService.savePassword(username, raw);
+                }
+                if (ctx.mounted) Navigator.pop(ctx, true);
+                return;
+              }
+              setState(() {
+                checking = false;
+                err = 'No coincide con tu contraseña ni tu PIN de recuperación.';
+              });
+            } catch (e) {
+              setState(() {
+                checking = false;
+                err = 'Error verificando identidad: $e';
+              });
+            }
+          }
+
+          final primary = Theme.of(context).primaryColor;
+          return AlertDialog(
+            backgroundColor: const Color(0xFF1E1E1E),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: Row(
+              children: [
+                Icon(Icons.verified_user_outlined, color: primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  result == DeviceOwnerAuthResult.noDeviceLock
+                      ? 'Este dispositivo no tiene bloqueo de pantalla configurado. Confirma tu identidad con tu contraseña o PIN de 4 dígitos:'
+                      : '$subtitle\nConfirma con tu contraseña o PIN de 4 dígitos:',
+                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: inputCtrl,
+                  obscureText: obscure,
+                  style: const TextStyle(color: Colors.white),
+                  onSubmitted: (_) => verify(),
+                  decoration: InputDecoration(
+                    labelText: 'Contraseña o PIN de recuperación',
+                    prefixIcon: Icon(Icons.lock_outline, color: primary),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscure ? Icons.visibility_off : Icons.visibility, color: Colors.white54),
+                      onPressed: () => setState(() => obscure = !obscure),
+                    ),
+                    filled: true,
+                    fillColor: const Color(0xFF282828),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                  ),
+                ),
+                if (err != null) ...[
+                  const SizedBox(height: 8),
+                  Text(err!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: checking ? null : () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar', style: TextStyle(color: Colors.white54)),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: primary, foregroundColor: Colors.white),
+                onPressed: checking ? null : verify,
+                child: checking
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Text('Verificar'),
+              ),
+            ],
+          );
+        },
+      );
+    },
+  );
+  inputCtrl.dispose();
+  return ok == true;
+}
+
+/// Permite al usuario autenticado ver su contraseña guardada cifrada en este dispositivo
+/// tras comprobar que es el dueño del equipo (huella, rostro, PIN o patrón del sistema).
+Future<void> showViewSavedPasswordDialog(BuildContext context, String username) async {
+  final verified = await verifyDeviceOwnerOrAccount(
+    context,
+    username: username,
+    title: 'Ver mi contraseña',
+    subtitle: 'Confirma que eres el dueño de este dispositivo para mostrar tu contraseña',
+  );
+  if (!verified || !context.mounted) return;
+
+  String? savedPassword = await DeviceSecurityService.readPassword(username);
+  if (!context.mounted) return;
+
+  if (savedPassword == null || savedPassword.isEmpty) {
+    final ctrl = TextEditingController();
+    bool obscure = true;
+    bool saving = false;
+    String? err;
+
+    final savedNow = await showDialog<String?>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setState) {
+          final primary = Theme.of(context).primaryColor;
+          return AlertDialog(
+            backgroundColor: const Color(0xFF1E1E1E),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: Row(
+              children: [
+                Icon(Icons.shield_outlined, color: primary),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Activar bóveda en este dispositivo',
+                    style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Tu sesión se inició antes de activar el visor seguro. Por seguridad la contraseña no se guarda en texto plano en la nube.\n\nIngrésala una sola vez para cifrarla en la bóveda de este dispositivo (o cámbiala si no la recuerdas):',
+                  style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.35),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: ctrl,
+                  obscureText: obscure,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: InputDecoration(
+                    labelText: 'Tu contraseña actual',
+                    prefixIcon: Icon(Icons.lock_outline, color: primary),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscure ? Icons.visibility_off : Icons.visibility, color: Colors.white54),
+                      onPressed: () => setState(() => obscure = !obscure),
+                    ),
+                    filled: true,
+                    fillColor: const Color(0xFF282828),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                  ),
+                ),
+                if (err != null) ...[
+                  const SizedBox(height: 8),
+                  Text(err!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(ctx, null),
+                child: const Text('Cerrar', style: TextStyle(color: Colors.white54)),
+              ),
+              TextButton(
+                onPressed: saving
+                    ? null
+                    : () {
+                        Navigator.pop(ctx, null);
+                        showForgotPasswordDialog(context, initialUsername: username);
+                      },
+                child: const Text('Restablecer'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: primary, foregroundColor: Colors.white),
+                onPressed: saving
+                    ? null
+                    : () async {
+                        final raw = ctrl.text.trim();
+                        if (raw.isEmpty) {
+                          setState(() => err = 'Ingresa tu contraseña actual');
+                          return;
+                        }
+                        setState(() {
+                          saving = true;
+                          err = null;
+                        });
+                        try {
+                          final row = await Supabase.instance.client
+                              .from('user_preferences')
+                              .select('password_hash')
+                              .eq('username', username)
+                              .maybeSingle();
+                          final storedHash = (row?['password_hash'] ?? '').toString();
+                          if (storedHash.isNotEmpty && PasswordValidator.hash(raw) != storedHash) {
+                            setState(() {
+                              saving = false;
+                              err = 'Contraseña incorrecta.';
+                            });
+                            return;
+                          }
+                          await DeviceSecurityService.savePassword(username, raw);
+                          if (ctx.mounted) Navigator.pop(ctx, raw);
+                        } catch (e) {
+                          setState(() {
+                            saving = false;
+                            err = 'Error verificando contraseña: $e';
+                          });
+                        }
+                      },
+                child: saving
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Text('Guardar y ver'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    ctrl.dispose();
+    if (savedNow == null || savedNow.isEmpty || !context.mounted) return;
+    savedPassword = savedNow;
+  }
+
+  await showDialog(
+    context: context,
+    builder: (ctx) => _RevealedPasswordDialog(
+      username: username,
+      password: savedPassword!,
+    ),
+  );
+}
+
+class _RevealedPasswordDialog extends StatefulWidget {
+  final String username;
+  final String password;
+
+  const _RevealedPasswordDialog({
+    required this.username,
+    required this.password,
+  });
+
+  @override
+  State<_RevealedPasswordDialog> createState() => _RevealedPasswordDialogState();
+}
+
+class _RevealedPasswordDialogState extends State<_RevealedPasswordDialog> {
+  bool _visible = true;
+  int _secondsLeft = 60;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_secondsLeft <= 1) {
+        t.cancel();
+        Navigator.of(context).pop();
+      } else {
+        setState(() => _secondsLeft--);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).primaryColor;
+    final masked = '•' * widget.password.length;
+
+    return AlertDialog(
+      backgroundColor: const Color(0xFF1E1E1E),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: Row(
+        children: [
+          Icon(Icons.key_rounded, color: primary),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text(
+              'Tu contraseña guardada',
+              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Cuenta: @${widget.username}',
+            style: const TextStyle(color: Colors.white70, fontSize: 13),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF282828),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: primary.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SelectableText(
+                    _visible ? widget.password : masked,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: _visible ? 'Ocultar' : 'Mostrar',
+                  icon: Icon(
+                    _visible ? Icons.visibility_off : Icons.visibility,
+                    color: Colors.white70,
+                    size: 20,
+                  ),
+                  onPressed: () => setState(() => _visible = !_visible),
+                ),
+                IconButton(
+                  tooltip: 'Copiar contraseña',
+                  icon: Icon(Icons.copy_rounded, color: primary, size: 20),
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: widget.password));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Contraseña copiada al portapapeles'),
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Por tu privacidad esta ventana se cerrará automáticamente en ${_secondsLeft}s.',
+            style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            Navigator.of(context).pop();
+            showChangePasswordDialog(context, widget.username);
+          },
+          child: const Text('Cambiar contraseña'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(backgroundColor: primary, foregroundColor: Colors.white),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Listo'),
+        ),
+      ],
+    );
+  }
+}
+
 Future<void> showChangePasswordDialog(BuildContext context, String username) async {
   final currentPassCtrl = TextEditingController();
   final newPassCtrl = TextEditingController();
@@ -493,6 +929,7 @@ Future<void> showChangePasswordDialog(BuildContext context, String username) asy
               }
 
               await supabase.from('user_preferences').update(updateMap).eq('username', username);
+              await DeviceSecurityService.savePassword(username, newPass);
 
               if (ctx.mounted) {
                 Navigator.pop(ctx);

@@ -4,7 +4,10 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:provider/provider.dart';
 import '../providers/audio_provider.dart';
+import '../providers/theme_provider.dart';
+import '../services/device_security_service.dart';
 import '../widgets/password_dialogs.dart';
+import '../widgets/qr_login_dialogs.dart';
 import 'home_screen.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -137,9 +140,10 @@ class _LoginScreenState extends State<LoginScreen> {
         }
       }
 
-      // Guardar sesión local
+      // Guardar sesión local y contraseña cifrada en bóveda del dispositivo
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('current_username', username);
+      await DeviceSecurityService.savePassword(username, password);
       if (kIsWeb) {
         try {
           await http.get(Uri.parse('/api/session?username=${Uri.encodeComponent(username)}')).timeout(const Duration(seconds: 2));
@@ -195,6 +199,9 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final primary = Theme.of(context).primaryColor;
+    final accent = ThemeProvider.accentColor(context);
+    final isChristmas = ThemeProvider.isChristmasActive(context);
     return Scaffold(
       body: Center(
         child: SingleChildScrollView(
@@ -207,22 +214,26 @@ class _LoginScreenState extends State<LoginScreen> {
                 Container(
                   padding: const EdgeInsets.all(18),
                   decoration: BoxDecoration(
-                    color: Colors.deepPurpleAccent.withOpacity(0.15),
+                    color: primary.withValues(alpha: 0.16),
                     shape: BoxShape.circle,
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.deepPurpleAccent.withOpacity(0.3),
+                        color: primary.withValues(alpha: 0.32),
                         blurRadius: 30,
                         spreadRadius: 4,
                       )
                     ],
                   ),
-                  child: const Icon(Icons.library_music_rounded, size: 70, color: Color(0xFFB388FF)),
+                  child: Icon(
+                    isChristmas ? Icons.ac_unit_rounded : Icons.library_music_rounded,
+                    size: 70,
+                    color: accent,
+                  ),
                 ),
                 const SizedBox(height: 20),
-                const Text(
-                  'NovaMusic',
-                  style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, letterSpacing: 0.8),
+                Text(
+                  isChristmas ? 'NovaMusic 🎄' : 'NovaMusic',
+                  style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold, letterSpacing: 0.8),
                 ),
                 const SizedBox(height: 6),
                 Text(
@@ -250,7 +261,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             duration: const Duration(milliseconds: 200),
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             decoration: BoxDecoration(
-                              color: !_isRegisterMode ? const Color(0xFF7C4DFF) : Colors.transparent,
+                              color: !_isRegisterMode ? primary : Colors.transparent,
                               borderRadius: BorderRadius.circular(12),
                             ),
                             alignment: Alignment.center,
@@ -271,7 +282,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             duration: const Duration(milliseconds: 200),
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             decoration: BoxDecoration(
-                              color: _isRegisterMode ? const Color(0xFF7C4DFF) : Colors.transparent,
+                              color: _isRegisterMode ? primary : Colors.transparent,
                               borderRadius: BorderRadius.circular(12),
                             ),
                             alignment: Alignment.center,
@@ -408,7 +419,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: ElevatedButton(
                     onPressed: _isLoading ? null : _submit,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF7C4DFF),
+                      backgroundColor: primary,
                       shape: RoundedRectangleUniform(14),
                     ),
                     child: _isLoading
@@ -423,7 +434,28 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
+
+                if (!_isRegisterMode) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: OutlinedButton.icon(
+                      onPressed: _isLoading ? null : () => showQrLoginReceiverDialog(context),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: accent,
+                        side: BorderSide(color: primary.withValues(alpha: 0.65)),
+                        shape: RoundedRectangleUniform(14),
+                      ),
+                      icon: const Icon(Icons.qr_code_2_rounded, size: 20),
+                      label: const Text(
+                        'Iniciar sesión con QR / Código',
+                        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
 
                 // Botón Invitado
                 TextButton(

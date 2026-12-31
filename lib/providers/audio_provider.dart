@@ -2356,12 +2356,31 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       } catch (_) {}
     }
 
-    // 3. PIPELINE DE DEDUPLICACIÓN ESTRICTA (¡Cero duplicados, cero canciones fantasma!)
+    // 3. PIPELINE DE DEDUPLICACIÓN ESTRICTA (¡Cero duplicados, cero canciones fantasma, cero videos!)
     final List<SongModel> verifiedSongs = [];
     final Set<String> seenPaths = {};
 
+    bool isVideoOrNonAudioFile(SongModel song) {
+      final pathLower = song.data.toLowerCase().replaceAll('\\', '/');
+      final extLower = song.fileExtension.toLowerCase().replaceAll('.', '').trim();
+      const videoExts = {'mp4', 'mkv', 'mov', 'avi', '3gp', 'flv', 'wmv', 'm4v', 'ts', 'mpeg', 'mpg', 'ogv'};
+      if (videoExts.contains(extLower)) return true;
+      for (final ext in videoExts) {
+        if (pathLower.endsWith('.$ext')) return true;
+      }
+      if (pathLower.contains('/movies/') ||
+          pathLower.contains('/videos/') ||
+          pathLower.contains('novamusic_videos') ||
+          pathLower.contains('/dcim/camera/') ||
+          pathLower.contains('/screenrecordings/')) {
+        return true;
+      }
+      return false;
+    }
+
     void tryAddSong(SongModel song, {int? fallbackDate}) {
       if (song.data.isEmpty) return;
+      if (isVideoOrNonAudioFile(song)) return;
       final file = File(song.data);
       if (!file.existsSync()) return; // Solo archivos reales que existen físicamente en este celular
 
@@ -4088,6 +4107,59 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   void clearQueue() {
     _upNextQueue.clear();
     notifyListeners();
+  }
+
+  /// Reproduce directamente una canción que está en la cola manual y la quita de la cola.
+  Future<void> playFromQueue(int index) async {
+    if (index < 0 || index >= _upNextQueue.length) return;
+    final queuedSong = _upNextQueue.removeAt(index);
+    notifyListeners();
+    await playSongObject(queuedSong);
+  }
+
+  /// Reproduce directamente un [SongModel] (ya sea local en la lista actual o desde la nube/remoto).
+  Future<void> playSongObject(SongModel song) async {
+    final currentList = songs;
+    if (isControllingRemoteDevice) {
+      _currentPlayingSong = song;
+      _currentPosition = Duration.zero;
+      _isRemotePlaying = true;
+      _updateRemoteProgressTicker();
+      notifyListeners();
+      await sendRemoteCommand(action: 'play', song: song, positionMs: 0);
+      return;
+    }
+    final idxInList = currentList.indexWhere((s) =>
+        s.id == song.id ||
+        (normalizeForDedup(s.title).isNotEmpty &&
+            normalizeForDedup(s.title) == normalizeForDedup(song.title)));
+    if (idxInList != -1) {
+      await playSong(idxInList, forceLocal: true);
+    } else {
+      await _playCloudSong(song, -1);
+    }
+  }
+
+  /// Devuelve las próximas canciones que sonarán de la lista actual después de la canción en curso.
+  List<SongModel> get upcomingAutoSongs {
+    final currentList = songs;
+    if (currentList.isEmpty) return const [];
+    final curId = currentSong?.id;
+    int startIdx = _currentIndex ?? -1;
+    if (startIdx < 0 && curId != null) {
+      startIdx = currentList.indexWhere((s) => s.id == curId);
+    }
+    final out = <SongModel>[];
+    final maxCount = currentList.length > 16 ? 15 : currentList.length;
+    for (int step = 1; step <= maxCount; step++) {
+      final idx = (startIdx + step) % currentList.length;
+      final candidate = currentList[idx];
+      if (curId != null && candidate.id == curId) continue;
+      if (out.any((e) => e.id == candidate.id)) continue;
+      out.add(candidate);
+      if (out.length >= 15) break;
+    }
+    return out;
   }
 
   // ===========================================================================

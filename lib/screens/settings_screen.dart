@@ -1,6 +1,7 @@
 import '../widgets/suggestion_dialog.dart';
 import '../widgets/share_app_dialog.dart';
 import '../widgets/password_dialogs.dart';
+import '../widgets/qr_login_dialogs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -235,6 +236,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ),
                       const Divider(height: 1, indent: 16, endIndent: 16),
+                      if (ThemeProvider.isChristmasSeason()) ...[
+                        SwitchListTile(
+                          secondary: const Icon(Icons.ac_unit_rounded, color: Color(0xFFFFD54F)),
+                          title: Text(
+                            'Modo Navideño 🎄',
+                            style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text(
+                            'Colores festivos activos automáticamente hasta el 7 de enero.',
+                            style: TextStyle(color: onSurface.withValues(alpha: 0.65), fontSize: 12),
+                          ),
+                          value: themeProvider.christmasThemeEnabled,
+                          activeThumbColor: const Color(0xFFE53935),
+                          onChanged: (val) => themeProvider.setChristmasThemeEnabled(val),
+                        ),
+                        const Divider(height: 1, indent: 16, endIndent: 16),
+                      ],
                       SwitchListTile(
                         secondary: const Icon(Icons.battery_saver_rounded, color: Colors.greenAccent),
                         title: Text(
@@ -255,7 +273,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 22),
                 _buildSectionHeader('ACTUALIZACIONES DE LA APLICACIÓN'),
                 Card(
-                  color: const Color(0xFF1E1E1E),
+                  color: cardBg,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   child: Padding(
                     padding: const EdgeInsets.all(16.0),
@@ -376,7 +394,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 22),
                 _buildSectionHeader('TU MÚSICA Y ALMACENAMIENTO'),
                 Card(
-                  color: const Color(0xFF1E1E1E),
+                  color: cardBg,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   child: Column(
                     children: [
@@ -438,7 +456,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 22),
                 _buildSectionHeader('SONIDO Y COMUNIDAD'),
                 Card(
-                  color: const Color(0xFF1E1E1E),
+                  color: cardBg,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   child: Column(
                     children: [
@@ -548,33 +566,67 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 22),
                 _buildSectionHeader('CUENTA Y SEGURIDAD'),
                 Card(
-                  color: const Color(0xFF1E1E1E),
+                  color: cardBg,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  child: ListTile(
-                    leading: const Icon(Icons.lock_reset_rounded, color: Color(0xFFB388FF)),
-                    title: Text(
-                      _currentUsername.isNotEmpty
-                          ? 'Cambiar Contraseña (@$_currentUsername)'
-                          : 'Iniciar Sesión / Crear Cuenta',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      _currentUsername.isNotEmpty
-                          ? 'Actualiza tu contraseña o tu PIN de recuperación'
-                          : 'Inicia sesión para respaldar tus canciones en la nube',
-                      style: const TextStyle(color: Color(0xFFDDDDDD), fontSize: 13),
-                    ),
-                    trailing: const Icon(Icons.chevron_right, color: Colors.white38),
-                    onTap: () {
-                      if (_currentUsername.isNotEmpty) {
-                        showChangePasswordDialog(context, _currentUsername);
-                      } else {
-                        Navigator.pushReplacement(
-                          context,
-                          MaterialPageRoute(builder: (context) => const LoginScreen()),
-                        );
-                      }
-                    },
+                  child: Column(
+                    children: [
+                      if (_currentUsername.isNotEmpty) ...[
+                        ListTile(
+                          leading: Icon(Icons.visibility_outlined, color: ThemeProvider.accentColor(context)),
+                          title: Text(
+                            'Ver mi Contraseña (@$_currentUsername)',
+                            style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text(
+                            'Requiere verificar tu huella, rostro o PIN del dispositivo',
+                            style: TextStyle(color: onSurface.withValues(alpha: 0.7), fontSize: 13),
+                          ),
+                          trailing: Icon(Icons.chevron_right, color: onSurface.withValues(alpha: 0.38)),
+                          onTap: () => showViewSavedPasswordDialog(context, _currentUsername),
+                        ),
+                        const Divider(color: Colors.white12, height: 1),
+                        ListTile(
+                          leading: Icon(Icons.qr_code_scanner_rounded, color: ThemeProvider.secondaryAccentColor(context)),
+                          title: Text(
+                            'Vincular otro dispositivo (QR)',
+                            style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text(
+                            'Inicia sesión en tu PC u otro celular escaneando su QR o código',
+                            style: TextStyle(color: onSurface.withValues(alpha: 0.7), fontSize: 13),
+                          ),
+                          trailing: Icon(Icons.chevron_right, color: onSurface.withValues(alpha: 0.38)),
+                          onTap: () => showAuthorizeDeviceQrDialog(context, _currentUsername),
+                        ),
+                        const Divider(color: Colors.white12, height: 1),
+                      ],
+                      ListTile(
+                        leading: Icon(Icons.lock_reset_rounded, color: primaryColor),
+                        title: Text(
+                          _currentUsername.isNotEmpty
+                              ? 'Cambiar Contraseña (@$_currentUsername)'
+                              : 'Iniciar Sesión / Crear Cuenta',
+                          style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          _currentUsername.isNotEmpty
+                              ? 'Actualiza tu contraseña o tu PIN de recuperación'
+                              : 'Inicia sesión para respaldar tus canciones en la nube',
+                          style: TextStyle(color: onSurface.withValues(alpha: 0.7), fontSize: 13),
+                        ),
+                        trailing: Icon(Icons.chevron_right, color: onSurface.withValues(alpha: 0.38)),
+                        onTap: () {
+                          if (_currentUsername.isNotEmpty) {
+                            showChangePasswordDialog(context, _currentUsername);
+                          } else {
+                            Navigator.pushReplacement(
+                              context,
+                              MaterialPageRoute(builder: (context) => const LoginScreen()),
+                            );
+                          }
+                        },
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 24),
@@ -588,8 +640,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       padding: const EdgeInsets.only(left: 4, bottom: 8),
       child: Text(
         title,
-        style: const TextStyle(
-          color: Color(0xFFCE93D8),
+        style: TextStyle(
+          color: ThemeProvider.accentColor(context),
           fontSize: 12,
           fontWeight: FontWeight.bold,
           letterSpacing: 1.1,

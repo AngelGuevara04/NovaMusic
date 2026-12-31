@@ -3,9 +3,12 @@ import 'cloud_backup_screen.dart';
 import '../widgets/suggestion_dialog.dart';
 import '../widgets/share_app_dialog.dart';
 import '../widgets/password_dialogs.dart';
+import '../widgets/qr_login_dialogs.dart';
+import '../widgets/festive_snow_overlay.dart';
 import '../widgets/device_output_dialog.dart';
 import '../widgets/song_artwork.dart';
 import '../widgets/queue_sheet.dart';
+import '../services/device_security_service.dart';
 import '../services/updater_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -13,11 +16,11 @@ import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import '../providers/audio_provider.dart';
 import '../providers/downloader_provider.dart';
+import '../providers/theme_provider.dart';
 import '../widgets/song_tile.dart';
 import 'player_screen.dart';
 import 'hidden_songs_screen.dart';
 import 'downloader_screen.dart';
-import 'video_downloader_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'login_screen.dart';
 import 'equalizer_screen.dart';
@@ -149,7 +152,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       gradient: LinearGradient(
                         colors: isGuest
                             ? [Colors.grey.shade700, Colors.grey.shade600]
-                            : [Colors.deepPurpleAccent, Colors.purpleAccent],
+                            : ThemeProvider.avatarGradient(context),
                       ),
                     ),
                     alignment: Alignment.center,
@@ -202,7 +205,33 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.lock_reset_rounded, color: Color(0xFFB388FF)),
+                  leading: Icon(Icons.visibility_outlined, color: ThemeProvider.accentColor(context)),
+                  title: const Text('Ver mi Contraseña', style: TextStyle(color: Colors.white)),
+                  subtitle: const Text('Verifica huella o PIN del dispositivo para mostrarla', style: TextStyle(color: Colors.white54, fontSize: 12)),
+                  trailing: const Icon(Icons.chevron_right, color: Colors.white38),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    if (username != null && username.isNotEmpty) {
+                      showViewSavedPasswordDialog(context, username);
+                    }
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.qr_code_scanner_rounded, color: ThemeProvider.secondaryAccentColor(context)),
+                  title: const Text('Vincular otro dispositivo (QR)', style: TextStyle(color: Colors.white)),
+                  subtitle: const Text('Inicia sesión en tu PC u otro celular con QR o código', style: TextStyle(color: Colors.white54, fontSize: 12)),
+                  trailing: const Icon(Icons.chevron_right, color: Colors.white38),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    if (username != null && username.isNotEmpty) {
+                      showAuthorizeDeviceQrDialog(context, username);
+                    }
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.lock_reset_rounded, color: Theme.of(context).primaryColor),
                   title: const Text('Cambiar mi Contraseña', style: TextStyle(color: Colors.white)),
                   subtitle: const Text('Actualiza tu contraseña o PIN de acceso', style: TextStyle(color: Colors.white54, fontSize: 12)),
                   trailing: const Icon(Icons.chevron_right, color: Colors.white38),
@@ -229,6 +258,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: () async {
                   Navigator.pop(ctx);
                   final prefs = await SharedPreferences.getInstance();
+                  if (username != null && username.isNotEmpty) {
+                    await DeviceSecurityService.clearPassword(username);
+                  }
                   await prefs.remove('current_username');
                   if (kIsWeb) {
                     try {
@@ -316,9 +348,9 @@ class _HomeScreenState extends State<HomeScreen> {
     } else if (mode == 'shuffle_local') {
       icon = Icons.shuffle_rounded;
       label = 'Aleatorio';
-      bgColor = Colors.deepPurpleAccent.withOpacity(0.22);
-      fgColor = const Color(0xFFB388FF);
-      borderColor = Colors.deepPurpleAccent.withOpacity(0.6);
+      bgColor = Theme.of(context).primaryColor.withValues(alpha: 0.22);
+      fgColor = ThemeProvider.accentColor(context);
+      borderColor = Theme.of(context).primaryColor.withValues(alpha: 0.6);
     } else {
       icon = Icons.repeat_rounded;
       label = 'En orden';
@@ -369,7 +401,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final themeProvider = Provider.of<ThemeProvider>(context);
+    final isChristmas = themeProvider.isChristmasActiveNow;
+    final primary = Theme.of(context).primaryColor;
+    final accent = ThemeProvider.accentColor(context);
+    final secondaryAccent = ThemeProvider.secondaryAccentColor(context);
+    final powerSaver = context.select<AudioProvider, bool>((p) => p.powerSaverMode);
+
+    return FestiveSnowOverlay(
+      enabled: isChristmas && !powerSaver,
+      child: Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
@@ -412,7 +453,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               gradient: LinearGradient(
                                 colors: isGuest
                                     ? [Colors.grey.shade700, Colors.grey.shade600]
-                                    : [Colors.deepPurpleAccent, Colors.purpleAccent],
+                                    : ThemeProvider.avatarGradient(context),
                               ),
                             ),
                             alignment: Alignment.center,
@@ -433,7 +474,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                isGuest ? 'Invitado' : 'Hola, $username',
+                                isGuest
+                                    ? (isChristmas ? 'Invitado 🎄' : 'Invitado')
+                                    : (isChristmas ? 'Hola, $username 🎄' : 'Hola, $username'),
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 16,
@@ -441,9 +484,13 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                               ),
                               Text(
-                                isGuest ? 'Toca para iniciar sesión' : 'Cuenta sincronizada ☁️',
+                                isGuest
+                                    ? 'Toca para iniciar sesión'
+                                    : (isChristmas ? 'Felices fiestas ✨☁️' : 'Cuenta sincronizada ☁️'),
                                 style: TextStyle(
-                                  color: isGuest ? Colors.orangeAccent : const Color(0xFF69F0AE),
+                                  color: isGuest
+                                      ? Colors.orangeAccent
+                                      : (isChristmas ? const Color(0xFFFFD54F) : const Color(0xFF69F0AE)),
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w500,
                                 ),
@@ -471,8 +518,8 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
           IconButton(
-            icon: const Icon(Icons.download_rounded, color: Colors.cyanAccent),
-            tooltip: 'Descargar música nueva',
+            icon: Icon(Icons.download_rounded, color: secondaryAccent),
+            tooltip: 'Descargar música y videos',
             onPressed: () {
               Navigator.push(
                 context,
@@ -500,11 +547,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     Navigator.push(
                       context,
                       MaterialPageRoute(builder: (context) => const CloudBackupScreen()),
-                    );
-                  } else if (result == 'video_downloader') {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (context) => const VideoDownloaderScreen()),
                     );
                   } else if (result == 'share_app') {
                     showShareAppDialog(context);
@@ -559,23 +601,13 @@ class _HomeScreenState extends State<HomeScreen> {
                       ],
                     ),
                   ),
-                  const PopupMenuItem<String>(
+                  PopupMenuItem<String>(
                     value: 'cloud_backup',
                     child: Row(
                       children: [
-                        Icon(Icons.cloud_done_outlined, color: Color(0xFFB388FF), size: 20),
-                        SizedBox(width: 12),
-                        Text('Mi música en la Nube', style: TextStyle(color: Colors.white, fontSize: 14)),
-                      ],
-                    ),
-                  ),
-                  const PopupMenuItem<String>(
-                    value: 'video_downloader',
-                    child: Row(
-                      children: [
-                        Icon(Icons.ondemand_video_rounded, color: Colors.orangeAccent, size: 20),
-                        SizedBox(width: 12),
-                        Text('Descargar Videos (Adicional)', style: TextStyle(color: Colors.white, fontSize: 14)),
+                        Icon(Icons.cloud_done_outlined, color: accent, size: 20),
+                        const SizedBox(width: 12),
+                        const Text('Mi música en la Nube', style: TextStyle(color: Colors.white, fontSize: 14)),
                       ],
                     ),
                   ),
@@ -796,8 +828,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                 fontWeight: !audioProvider.showOnlyFavorites ? FontWeight.bold : FontWeight.normal,
                                 fontSize: 12,
                               ),
-                              selectedColor: Colors.deepPurpleAccent,
-                              backgroundColor: const Color(0xFF242424),
+                              selectedColor: primary,
+                              backgroundColor: Theme.of(context).cardColor,
                               side: BorderSide.none,
                               onSelected: (_) => audioProvider.setShowOnlyFavorites(false),
                             ),
@@ -815,16 +847,16 @@ class _HomeScreenState extends State<HomeScreen> {
                                 fontWeight: audioProvider.showOnlyFavorites ? FontWeight.bold : FontWeight.normal,
                                 fontSize: 12,
                               ),
-                              selectedColor: Colors.redAccent,
-                              backgroundColor: const Color(0xFF242424),
+                              selectedColor: isChristmas ? const Color(0xFF2E7D32) : Colors.redAccent,
+                              backgroundColor: Theme.of(context).cardColor,
                               side: BorderSide.none,
                               onSelected: (_) => audioProvider.setShowOnlyFavorites(true),
                             ),
                             const SizedBox(width: 8),
                             ActionChip(
-                              avatar: const Icon(Icons.queue_music, color: Colors.deepPurpleAccent, size: 16),
+                              avatar: Icon(Icons.queue_music, color: accent, size: 16),
                               label: Text('Listas (${audioProvider.playlists.length})'),
-                              backgroundColor: const Color(0xFF242424),
+                              backgroundColor: Theme.of(context).cardColor,
                               side: BorderSide.none,
                               labelStyle: const TextStyle(color: Colors.white, fontSize: 12),
                               onPressed: () {
@@ -1119,6 +1151,7 @@ class _HomeScreenState extends State<HomeScreen> {
         },
       ),
       bottomNavigationBar: const MiniPlayer(),
+      ),
     );
   }
 }

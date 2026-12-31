@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/audio_provider.dart';
 import '../providers/downloader_provider.dart';
+import '../providers/theme_provider.dart';
 
 class SongTile extends StatelessWidget {
   final SongModel song;
@@ -188,7 +189,7 @@ class SongTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontWeight: isPlaying ? FontWeight.bold : FontWeight.w600,
-                        color: isPlaying ? const Color(0xFFB388FF) : Colors.white,
+                        color: isPlaying ? ThemeProvider.accentColor(context) : Theme.of(context).colorScheme.onSurface,
                         fontSize: 15,
                       ),
                     ),

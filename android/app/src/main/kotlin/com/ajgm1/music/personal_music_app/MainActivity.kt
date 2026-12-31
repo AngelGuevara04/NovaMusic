@@ -1,5 +1,7 @@
 package com.ajgm1.music.personal_music_app
 
+import android.app.Activity
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,9 +12,17 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileInputStream
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.BassBoost
@@ -27,6 +37,13 @@ class MainActivity : AudioServiceActivity() {
     private val CHANNEL = "com.ajgm1.music/equalizer"
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
+    private var pendingDeviceAuthResult: MethodChannel.Result? = null
+
+    companion object {
+        private const val REQUEST_DEVICE_AUTH = 9104
+        private const val KEYSTORE_ALIAS = "novamusic_device_vault_v1"
+        private const val VAULT_PREFS = "novamusic_secure_vault"
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -304,6 +321,142 @@ class MainActivity : AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.ajgm1.music/security").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isDeviceSecure" -> {
+                    try {
+                        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                        result.success(km.isDeviceSecure)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "authenticateDeviceOwner" -> {
+                    val title = call.argument<String>("title") ?: "Verificar identidad"
+                    val subtitle = call.argument<String>("subtitle") ?: "Confirma que eres el dueño de este dispositivo"
+                    try {
+                        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                        if (!km.isDeviceSecure) {
+                            result.success("no_device_lock")
+                            return@setMethodCallHandler
+                        }
+                        @Suppress("DEPRECATION")
+                        val intent = km.createConfirmDeviceCredentialIntent(title, subtitle)
+                        if (intent == null) {
+                            result.success("no_device_lock")
+                            return@setMethodCallHandler
+                        }
+                        pendingDeviceAuthResult?.success("cancelled")
+                        pendingDeviceAuthResult = result
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQUEST_DEVICE_AUTH)
+                    } catch (e: Exception) {
+                        result.error("AUTH_ERROR", e.localizedMessage, null)
+                    }
+                }
+                "saveSecret" -> {
+                    val key = call.argument<String>("key")
+                    val value = call.argument<String>("value")
+                    if (key.isNullOrEmpty() || value == null) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val encrypted = encryptForVault(value)
+                        val prefs = getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE)
+                        prefs.edit().putString(key, encrypted).apply()
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("VAULT_SAVE_ERROR", e.localizedMessage, null)
+                    }
+                }
+                "readSecret" -> {
+                    val key = call.argument<String>("key")
+                    if (key.isNullOrEmpty()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val prefs = getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE)
+                        val encrypted = prefs.getString(key, null)
+                        if (encrypted == null) {
+                            result.success(null)
+                        } else {
+                            result.success(decryptFromVault(encrypted))
+                        }
+                    } catch (_: Exception) {
+                        result.success(null)
+                    }
+                }
+                "deleteSecret" -> {
+                    val key = call.argument<String>("key")
+                    if (!key.isNullOrEmpty()) {
+                        val prefs = getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE)
+                        prefs.edit().remove(key).apply()
+                    }
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_DEVICE_AUTH) {
+            val cb = pendingDeviceAuthResult
+            pendingDeviceAuthResult = null
+            if (resultCode == Activity.RESULT_OK) {
+                cb?.success("authenticated")
+            } else {
+                cb?.success("cancelled")
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun getOrCreateVaultKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        keyStore.load(null)
+        val existing = keyStore.getEntry(KEYSTORE_ALIAS, null) as? KeyStore.SecretKeyEntry
+        if (existing != null) {
+            return existing.secretKey
+        }
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
+    }
+
+    private fun encryptForVault(plainText: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateVaultKey())
+        val iv = cipher.iv
+        val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(iv.size + cipherBytes.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
+        return Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    private fun decryptFromVault(encoded: String): String {
+        val combined = Base64.decode(encoded, Base64.NO_WRAP)
+        if (combined.size <= 12) return ""
+        val iv = combined.copyOfRange(0, 12)
+        val cipherBytes = combined.copyOfRange(12, combined.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateVaultKey(), GCMParameterSpec(128, iv))
+        val plainBytes = cipher.doFinal(cipherBytes)
+        return String(plainBytes, Charsets.UTF_8)
     }
 
     private fun tryInstallWithPackageInstallerSession(apkFile: File): Boolean {

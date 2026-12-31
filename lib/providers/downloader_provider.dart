@@ -14,6 +14,78 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+class DownloadHistoryEntry {
+  final String id;
+  final String type; // 'music' | 'video'
+  String title;
+  String subtitle;
+  final String url;
+  final String? quality;
+  final String? preferredTitle;
+  final String? preferredArtist;
+  final String? preferredYoutubeId;
+  String status;
+  double progress;
+  bool isDownloading;
+  bool hasError;
+  final int createdAtMs;
+
+  DownloadHistoryEntry({
+    required this.id,
+    required this.type,
+    required this.title,
+    this.subtitle = '',
+    required this.url,
+    this.quality,
+    this.preferredTitle,
+    this.preferredArtist,
+    this.preferredYoutubeId,
+    this.status = 'Iniciando...',
+    this.progress = 0.0,
+    this.isDownloading = true,
+    this.hasError = false,
+    required this.createdAtMs,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'type': type,
+        'title': title,
+        'subtitle': subtitle,
+        'url': url,
+        'quality': quality,
+        'preferredTitle': preferredTitle,
+        'preferredArtist': preferredArtist,
+        'preferredYoutubeId': preferredYoutubeId,
+        'status': status,
+        'progress': progress,
+        'isDownloading': isDownloading,
+        'hasError': hasError,
+        'createdAtMs': createdAtMs,
+      };
+
+  factory DownloadHistoryEntry.fromJson(Map<String, dynamic> json) {
+    return DownloadHistoryEntry(
+      id: (json['id'] ?? '').toString(),
+      type: (json['type'] ?? 'music').toString(),
+      title: (json['title'] ?? 'Descarga').toString(),
+      subtitle: (json['subtitle'] ?? '').toString(),
+      url: (json['url'] ?? '').toString(),
+      quality: json['quality']?.toString(),
+      preferredTitle: json['preferredTitle']?.toString(),
+      preferredArtist: json['preferredArtist']?.toString(),
+      preferredYoutubeId: json['preferredYoutubeId']?.toString(),
+      status: (json['status'] ?? '').toString(),
+      progress: (json['progress'] is num) ? (json['progress'] as num).toDouble() : 0.0,
+      isDownloading: json['isDownloading'] == true,
+      hasError: json['hasError'] == true,
+      createdAtMs: (json['createdAtMs'] is int)
+          ? json['createdAtMs'] as int
+          : int.tryParse((json['createdAtMs'] ?? '').toString()) ?? DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+}
+
 class DownloadTask {
   String id = UniqueKey().toString();
   int notifId = DateTime.now().millisecondsSinceEpoch.remainder(100000);
@@ -27,6 +99,7 @@ class DownloadTask {
   String status = "Iniciando...";
   bool isDownloading = true;
   bool hasError = false;
+  final int createdAtMs = DateTime.now().millisecondsSinceEpoch;
 
   DownloadTask({
     required this.url,
@@ -66,14 +139,23 @@ class VideoDownloadJob {
 }
 
 class DownloaderProvider extends ChangeNotifier {
+  static const String _historyPrefsKey = 'download_history_24h_v1';
+  static const int _historyRetentionMs = 24 * 60 * 60 * 1000; // 1 día (24 horas)
+
   final YoutubeExplode _yt = YoutubeExplode();
   final List<DownloadTask> _activeDownloads = [];
   final List<VideoDownloadJob> _videoDownloads = [];
+  final List<DownloadHistoryEntry> _downloadHistory = [];
   final Set<String> _downloadingCloudNormKeys = {};
 
   List<VideoDownloadJob> get videoDownloads => _videoDownloads;
+  List<DownloadHistoryEntry> get downloadHistory {
+    _pruneExpiredHistoryInMemory();
+    return List.unmodifiable(_downloadHistory);
+  }
   int get activeMusicDownloadsCount => _activeDownloads.where((t) => t.isDownloading).length;
   int get activeVideoDownloadsCount => _videoDownloads.where((j) => j.isDownloading).length;
+  int get totalActiveDownloadsCount => activeMusicDownloadsCount + activeVideoDownloadsCount;
   List<Map<String, dynamic>> _audiusResults = [];
   List<Map<String, dynamic>> get audiusResults => _audiusResults;
 
@@ -242,6 +324,171 @@ class DownloaderProvider extends ChangeNotifier {
 
   DownloaderProvider() {
     initNotificationsStatic();
+    unawaited(_loadDownloadHistory());
+  }
+
+  bool _pruneExpiredHistoryInMemory() {
+    final cutoff = DateTime.now().millisecondsSinceEpoch - _historyRetentionMs;
+    final before = _downloadHistory.length;
+    _downloadHistory.removeWhere((e) => !e.isDownloading && e.createdAtMs < cutoff);
+    return _downloadHistory.length != before;
+  }
+
+  Future<void> _loadDownloadHistory() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_historyPrefsKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      final cutoff = DateTime.now().millisecondsSinceEpoch - _historyRetentionMs;
+      final loaded = <DownloadHistoryEntry>[];
+      for (final item in decoded.whereType<Map>()) {
+        final entry = DownloadHistoryEntry.fromJson(Map<String, dynamic>.from(item));
+        if (entry.createdAtMs < cutoff) continue;
+        // Si quedó alguna descarga "en progreso" de una sesión anterior cerrada, marcarla como interrumpida
+        if (entry.isDownloading) {
+          entry.isDownloading = false;
+          entry.hasError = true;
+          entry.status = 'Interrumpida al cerrar la app';
+        }
+        loaded.add(entry);
+      }
+      _downloadHistory
+        ..clear()
+        ..addAll(loaded);
+      await _persistDownloadHistory();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _persistDownloadHistory() async {
+    try {
+      _pruneExpiredHistoryInMemory();
+      final prefs = await SharedPreferences.getInstance();
+      final trimmed = _downloadHistory.take(120).map((e) => e.toJson()).toList();
+      await prefs.setString(_historyPrefsKey, jsonEncode(trimmed));
+    } catch (_) {}
+  }
+
+  void _syncMusicTaskToHistory(DownloadTask task, {bool persist = false}) {
+    final idx = _downloadHistory.indexWhere((e) => e.id == task.id);
+    if (idx == -1) {
+      _downloadHistory.insert(
+        0,
+        DownloadHistoryEntry(
+          id: task.id,
+          type: 'music',
+          title: task.title,
+          subtitle: task.preferredArtist ?? 'Audio MP3',
+          url: task.url,
+          preferredTitle: task.preferredTitle,
+          preferredArtist: task.preferredArtist,
+          preferredYoutubeId: task.preferredYoutubeId,
+          status: task.status,
+          progress: task.progress,
+          isDownloading: task.isDownloading,
+          hasError: task.hasError,
+          createdAtMs: task.createdAtMs,
+        ),
+      );
+    } else {
+      final entry = _downloadHistory[idx];
+      entry.title = task.title;
+      if (task.preferredArtist != null && task.preferredArtist!.isNotEmpty) {
+        entry.subtitle = task.preferredArtist!;
+      }
+      entry.status = task.status;
+      entry.progress = task.progress;
+      entry.isDownloading = task.isDownloading;
+      entry.hasError = task.hasError;
+    }
+    if (persist) {
+      unawaited(_persistDownloadHistory());
+    }
+  }
+
+  void _syncVideoJobToHistory(
+    VideoDownloadJob job, {
+    String url = '',
+    String quality = '720',
+    bool persist = false,
+  }) {
+    final idx = _downloadHistory.indexWhere((e) => e.id == job.id);
+    if (idx == -1) {
+      _downloadHistory.insert(
+        0,
+        DownloadHistoryEntry(
+          id: job.id,
+          type: 'video',
+          title: job.title,
+          subtitle: 'Video MP4 • ${quality}p',
+          url: url,
+          quality: quality,
+          status: job.status,
+          progress: job.progress,
+          isDownloading: job.isDownloading,
+          hasError: job.hasError,
+          createdAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    } else {
+      final entry = _downloadHistory[idx];
+      entry.title = job.title;
+      entry.status = job.status;
+      entry.progress = job.progress;
+      entry.isDownloading = job.isDownloading;
+      entry.hasError = job.hasError;
+    }
+    if (persist) {
+      unawaited(_persistDownloadHistory());
+    }
+  }
+
+  void clearDownloadHistory({String? typeFilter}) {
+    _downloadHistory.removeWhere((e) {
+      if (e.isDownloading) return false;
+      if (typeFilter != null && typeFilter.isNotEmpty && e.type != typeFilter) return false;
+      return true;
+    });
+    if (typeFilter == null || typeFilter == 'music') {
+      _activeDownloads.removeWhere((t) => !t.isDownloading);
+    }
+    if (typeFilter == null || typeFilter == 'video') {
+      _videoDownloads.removeWhere((j) => !j.isDownloading);
+    }
+    unawaited(_persistDownloadHistory());
+    notifyListeners();
+  }
+
+  void removeHistoryEntry(String id) {
+    _downloadHistory.removeWhere((e) => e.id == id && !e.isDownloading);
+    _activeDownloads.removeWhere((t) => t.id == id && !t.isDownloading);
+    _videoDownloads.removeWhere((j) => j.id == id && !j.isDownloading);
+    unawaited(_persistDownloadHistory());
+    notifyListeners();
+  }
+
+  Future<void> retryHistoryEntry(
+    DownloadHistoryEntry entry, {
+    required Function() onSuccess,
+  }) async {
+    if (entry.isDownloading) return;
+    if (entry.type == 'video') {
+      await startVideoDownload(
+        url: entry.url,
+        titleHint: entry.title,
+        quality: entry.quality ?? '720',
+      );
+    } else {
+      await startDownload(
+        entry.url,
+        onSuccess: onSuccess,
+        preferredTitle: entry.preferredTitle ?? entry.title,
+        preferredArtist: entry.preferredArtist,
+        preferredYoutubeId: entry.preferredYoutubeId,
+      );
+    }
   }
 
   static Future<void> initNotificationsStatic() async {
@@ -467,8 +714,7 @@ class DownloaderProvider extends ChangeNotifier {
   }
 
   void clearFinishedMusicDownloads() {
-    _activeDownloads.removeWhere((t) => !t.isDownloading);
-    notifyListeners();
+    clearDownloadHistory(typeFilter: 'music');
   }
 
   void cancelVideoDownload(String jobId) {
@@ -478,14 +724,14 @@ class DownloaderProvider extends ChangeNotifier {
       _videoDownloads[idx].isDownloading = false;
       _videoDownloads[idx].hasError = true;
       _videoDownloads[idx].status = 'Cancelada por el usuario';
+      _syncVideoJobToHistory(_videoDownloads[idx], persist: true);
       notifyListeners();
       unawaited(notificationsPlugin.cancel(id: _videoDownloads[idx].notifId));
     }
   }
 
   void clearFinishedVideoDownloads() {
-    _videoDownloads.removeWhere((j) => !j.isDownloading);
-    notifyListeners();
+    clearDownloadHistory(typeFilter: 'video');
   }
 
   Future<void> startVideoDownload({
@@ -495,13 +741,14 @@ class DownloaderProvider extends ChangeNotifier {
   }) async {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final job = VideoDownloadJob(
-      id: nowMs.toString(),
+      id: 'vid_$nowMs',
       notifId: (nowMs % 100000) + 200000,
       title: titleHint,
       status: 'Preparando descarga (${quality}p)...',
       progress: -1.0,
     );
     _videoDownloads.insert(0, job);
+    _syncVideoJobToHistory(job, url: url, quality: quality, persist: true);
     notifyListeners();
 
     await _showVideoProgressNotification(job, -1, 'Preparando video (${quality}p)...');
@@ -532,6 +779,7 @@ class DownloaderProvider extends ChangeNotifier {
           job.progress = 1.0;
           job.isDownloading = false;
           job.status = 'Guardado en Videos/NovaMusic';
+          _syncVideoJobToHistory(job, persist: true);
           notifyListeners();
           return;
         }
@@ -542,6 +790,7 @@ class DownloaderProvider extends ChangeNotifier {
         job.isDownloading = false;
         job.hasError = true;
         job.status = 'Error al descargar video ($e)';
+        _syncVideoJobToHistory(job, persist: true);
         notifyListeners();
       }
     }
@@ -580,6 +829,7 @@ class DownloaderProvider extends ChangeNotifier {
       if (job.cancelRequested) return;
       job.title = video.title;
       job.status = 'Obteniendo calidades disponibles...';
+      _syncVideoJobToHistory(job);
       notifyListeners();
       await _showVideoProgressNotification(job, -1, 'Obteniendo calidades...');
 
@@ -628,6 +878,7 @@ class DownloaderProvider extends ChangeNotifier {
             job.status = 'Descargando ${chosenMuxed.videoResolution.height}p ($pct%)...';
             if (pct - lastNotifPct >= 5) {
               lastNotifPct = pct;
+              _syncVideoJobToHistory(job);
               notifyListeners();
               unawaited(_showVideoProgressNotification(job, pct, job.status));
             }
@@ -669,6 +920,7 @@ class DownloaderProvider extends ChangeNotifier {
             job.status = 'Descargando video ${chosenVideo.videoResolution.height}p ($pct%)...';
             if (pct - lastNotifPct >= 5) {
               lastNotifPct = pct;
+              _syncVideoJobToHistory(job);
               notifyListeners();
               unawaited(_showVideoProgressNotification(job, pct, job.status));
             }
@@ -690,6 +942,7 @@ class DownloaderProvider extends ChangeNotifier {
             job.status = 'Descargando audio ($pct%)...';
             if (pct - lastNotifPct >= 5) {
               lastNotifPct = pct;
+              _syncVideoJobToHistory(job);
               notifyListeners();
               unawaited(_showVideoProgressNotification(job, pct, job.status));
             }
@@ -722,6 +975,7 @@ class DownloaderProvider extends ChangeNotifier {
       job.isDownloading = false;
       job.savedPath = destPath;
       job.status = 'Guardado en Movies/NovaMusic';
+      _syncVideoJobToHistory(job, persist: true);
       notifyListeners();
       await _showVideoDoneNotification(job, success: true);
     } catch (e) {
@@ -729,6 +983,7 @@ class DownloaderProvider extends ChangeNotifier {
         job.isDownloading = false;
         job.hasError = true;
         job.status = 'Error al descargar video';
+        _syncVideoJobToHistory(job, persist: true);
         notifyListeners();
         await _showVideoDoneNotification(job, success: false);
       }
@@ -891,6 +1146,7 @@ class DownloaderProvider extends ChangeNotifier {
       normKey: normalizeKey(title),
     );
     _activeDownloads.insert(0, task);
+    _syncMusicTaskToHistory(task, persist: true);
     notifyListeners();
 
     if (!kIsWeb && Platform.isAndroid) {
@@ -905,9 +1161,18 @@ class DownloaderProvider extends ChangeNotifier {
     try {
       await _downloadDirectHttpAudio(task, streamUrl, onSuccess);
     } catch (e) {
+      // Si falla Audius directo, intentar automáticamente en YouTube como respaldo
+      try {
+        task.status = 'Buscando fuente alternativa...';
+        _syncMusicTaskToHistory(task);
+        notifyListeners();
+        await _downloadFallbackSearchMethod(task, onSuccess, <String>{});
+        return;
+      } catch (_) {}
       task.status = 'Error descargando desde Audius.';
       task.hasError = true;
       task.isDownloading = false;
+      _syncMusicTaskToHistory(task, persist: true);
       notifyListeners();
       if (!kIsWeb && Platform.isAndroid) {
         _showErrorNotification(task);
@@ -959,9 +1224,17 @@ class DownloaderProvider extends ChangeNotifier {
   }
 
   Future<void> _downloadFromAudiusFallback(DownloadTask task, Function() onSuccess) async {
-    final q = (task.preferredTitle != null && task.preferredTitle!.isNotEmpty)
-        ? '${task.preferredArtist ?? ''} ${task.preferredTitle}'.trim()
-        : task.url.trim();
+    String cleanTitle = (task.preferredTitle ?? '').trim();
+    if (cleanTitle.isEmpty || cleanTitle == 'Obteniendo información...') {
+      cleanTitle = task.title.trim();
+    }
+    if (cleanTitle.isEmpty || cleanTitle == 'Obteniendo información...' || cleanTitle.startsWith('http')) {
+      cleanTitle = task.url.trim();
+    }
+    final q = '${task.preferredArtist ?? ''} $cleanTitle'
+        .replaceAll(RegExp(r'\[.*?\]|\(.*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
     if (q.isEmpty || q.startsWith('http')) {
       throw Exception('Sin consulta válida para Audius');
     }
@@ -974,14 +1247,24 @@ class DownloaderProvider extends ChangeNotifier {
     final list = (decoded is Map && decoded['data'] is List) ? decoded['data'] as List : [];
     if (list.isEmpty) throw Exception('Sin resultados en Audius');
 
-    final first = Map<String, dynamic>.from(list.first as Map);
-    final trackId = (first['id'] ?? '').toString().trim();
-    if (trackId.isEmpty) throw Exception('Track ID vacío en Audius');
-    if (task.preferredTitle == null || task.preferredTitle!.isEmpty) {
-      task.preferredTitle = (first['title'] ?? '').toString().trim();
+    Object? lastErr;
+    for (final raw in list.take(3)) {
+      if (raw is! Map) continue;
+      final candidate = Map<String, dynamic>.from(raw);
+      final trackId = (candidate['id'] ?? '').toString().trim();
+      if (trackId.isEmpty) continue;
+      try {
+        if (task.preferredTitle == null || task.preferredTitle!.isEmpty) {
+          task.preferredTitle = (candidate['title'] ?? '').toString().trim();
+        }
+        final streamUrl = 'https://discoveryprovider.audius.co/v1/tracks/$trackId/stream?app_name=NovaMusic';
+        await _downloadDirectHttpAudio(task, streamUrl, onSuccess);
+        return;
+      } catch (e) {
+        lastErr = e;
+      }
     }
-    final streamUrl = 'https://discoveryprovider.audius.co/v1/tracks/$trackId/stream?app_name=NovaMusic';
-    await _downloadDirectHttpAudio(task, streamUrl, onSuccess);
+    throw lastErr ?? Exception('Ningún track de Audius funcionó');
   }
 
   Future<void> startDownload(
@@ -1015,9 +1298,15 @@ class DownloaderProvider extends ChangeNotifier {
         int queuedCount = 0;
 
         await for (var video in playlistVideos) {
-          final newTask = DownloadTask(url: video.url, preferredTitle: video.title);
+          final newTask = DownloadTask(
+            url: video.url,
+            preferredTitle: video.title,
+            preferredArtist: video.author,
+            preferredYoutubeId: video.id.value,
+          );
           newTask.title = video.title;
           _activeDownloads.insert(0, newTask);
+          _syncMusicTaskToHistory(newTask, persist: true);
           notifyListeners();
           queuedCount++;
 
@@ -1039,6 +1328,7 @@ class DownloaderProvider extends ChangeNotifier {
       normKey: normKey,
     );
     _activeDownloads.insert(0, newTask);
+    _syncMusicTaskToHistory(newTask, persist: true);
     notifyListeners();
 
     if (!kIsWeb && Platform.isAndroid) {
@@ -1096,6 +1386,7 @@ class DownloaderProvider extends ChangeNotifier {
         normKey: normKey,
       );
       _activeDownloads.insert(0, task);
+      _syncMusicTaskToHistory(task, persist: true);
       notifyListeners();
 
       if (!kIsWeb && Platform.isAndroid) {
@@ -1153,33 +1444,78 @@ class DownloaderProvider extends ChangeNotifier {
     }
   }
 
+  /// Extrae título y autor de un enlace de YouTube vía oEmbed ligero como respaldo si `videos.get` falla.
+  Future<void> _ensureCleanMetadataForFallback(DownloadTask task) async {
+    if (task.preferredTitle != null &&
+        task.preferredTitle!.trim().isNotEmpty &&
+        !task.preferredTitle!.startsWith('http')) {
+      return;
+    }
+    if (task.title.isNotEmpty &&
+        task.title != 'Obteniendo información...' &&
+        !task.title.startsWith('http')) {
+      task.preferredTitle = task.title;
+      return;
+    }
+    final raw = task.url.trim();
+    if (!raw.startsWith('http')) {
+      task.preferredTitle = raw;
+      return;
+    }
+    try {
+      final oembedUri = Uri.parse('https://www.youtube.com/oembed').replace(
+        queryParameters: {'url': raw, 'format': 'json'},
+      );
+      final res = await http.get(oembedUri).timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map) {
+          final t = (data['title'] ?? '').toString().trim();
+          final a = (data['author_name'] ?? '').toString().trim();
+          if (t.isNotEmpty) {
+            task.preferredTitle = t;
+            task.title = t;
+          }
+          if (a.isNotEmpty && (task.preferredArtist == null || task.preferredArtist!.isEmpty)) {
+            task.preferredArtist = a;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
   Future<void> _processDownloadTask(DownloadTask task, Function() onSuccess) async {
     if (kIsWeb) {
       await _downloadOnWebOrPc(task, onSuccess);
       return;
     }
 
+    final Set<String> failedVideoIds = <String>{};
     try {
-      await _downloadNormalMethod(task, onSuccess);
+      await _downloadNormalMethod(task, onSuccess, failedVideoIds: failedVideoIds);
     } catch (e) {
-      task.status = 'Reintentando búsqueda alternativa en la nube...';
+      await _ensureCleanMetadataForFallback(task);
+      task.status = 'Fuente fallida, buscando otra opción automáticamente...';
       task.progress = -1.0;
+      _syncMusicTaskToHistory(task);
       notifyListeners();
       if (!kIsWeb && Platform.isAndroid) {
-        _showProgressNotification(task, -1, 'Reintentando con búsqueda alternativa...');
+        _showProgressNotification(task, -1, 'Buscando otra versión de la canción...');
       }
 
       try {
-        await _downloadFallbackSearchMethod(task, onSuccess);
+        await _downloadFallbackSearchMethod(task, onSuccess, failedVideoIds);
       } catch (fallbackError) {
         try {
-          task.status = 'Buscando en plataforma alternativa (Audius)...';
+          task.status = 'Probando servidor alternativo (Audius)...';
+          _syncMusicTaskToHistory(task);
           notifyListeners();
           await _downloadFromAudiusFallback(task, onSuccess);
         } catch (_) {
-          task.status = 'Error: No se pudo descargar.';
+          task.status = 'Error: No se encontró fuente disponible.';
           task.hasError = true;
           task.isDownloading = false;
+          _syncMusicTaskToHistory(task, persist: true);
           notifyListeners();
           if (!kIsWeb && Platform.isAndroid) {
             _showErrorNotification(task);
@@ -1226,6 +1562,7 @@ class DownloaderProvider extends ChangeNotifier {
           task.progress = 1.0;
           task.isDownloading = false;
           task.hasError = false;
+          _syncMusicTaskToHistory(task, persist: true);
           notifyListeners();
           await onSuccess();
           return;
@@ -1236,6 +1573,7 @@ class DownloaderProvider extends ChangeNotifier {
       task.status = 'Error al descargar en este dispositivo.';
       task.hasError = true;
       task.isDownloading = false;
+      _syncMusicTaskToHistory(task, persist: true);
       notifyListeners();
     }
   }
@@ -1383,8 +1721,13 @@ class DownloaderProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _downloadNormalMethod(DownloadTask task, Function() onSuccess) async {
+  Future<void> _downloadNormalMethod(
+    DownloadTask task,
+    Function() onSuccess, {
+    Set<String>? failedVideoIds,
+  }) async {
     task.status = "Conectando con YouTube...";
+    _syncMusicTaskToHistory(task);
     notifyListeners();
 
     Video video;
@@ -1397,6 +1740,7 @@ class DownloaderProvider extends ChangeNotifier {
       try {
         video = await _yt.videos.get(rawInput).timeout(const Duration(seconds: 10));
       } catch (_) {
+        await _ensureCleanMetadataForFallback(task);
         final fallbackQuery = (task.preferredTitle != null && task.preferredTitle!.isNotEmpty)
             ? '${task.preferredArtist ?? ""} ${task.preferredTitle} official audio'
             : '$rawInput official audio';
@@ -1405,6 +1749,7 @@ class DownloaderProvider extends ChangeNotifier {
     } else {
       // Caso canciones de la nube (Supabase guarda el nombre/artista)
       task.status = 'Buscando "${task.preferredTitle ?? rawInput}" en la nube...';
+      _syncMusicTaskToHistory(task);
       notifyListeners();
       video = await _searchBestVideoByName('$rawInput official audio');
     }
@@ -1414,8 +1759,13 @@ class DownloaderProvider extends ChangeNotifier {
       task.title = task.preferredTitle!.trim();
     } else {
       task.title = video.title;
+      task.preferredTitle = video.title;
+    }
+    if (task.preferredArtist == null || task.preferredArtist!.trim().isEmpty) {
+      task.preferredArtist = video.author;
     }
     task.status = "Analizando mejor calidad de estudio...";
+    _syncMusicTaskToHistory(task);
     notifyListeners();
     if (!kIsWeb && Platform.isAndroid) {
       _showProgressNotification(task, 0, "Preparando audio de alta calidad...");
@@ -1448,71 +1798,117 @@ class DownloaderProvider extends ChangeNotifier {
 
     // Buscar si existe la pista máster "- Topic" / "Official Audio" sin diálogos de videoclip
     Video audioSourceVideo = await _findStudioMasterIfBetter(video, author, songTitle);
+    final List<Video> primaryCandidates = [
+      audioSourceVideo,
+      if (audioSourceVideo.id.value != video.id.value) video,
+    ];
+
+    Object? lastPrimaryErr;
+    for (final candidateVideo in primaryCandidates) {
+      try {
+        await _downloadAndMasterSpecificVideo(
+          task: task,
+          audioSourceVideo: candidateVideo,
+          metadataVideo: video,
+          author: author,
+          onSuccess: onSuccess,
+        );
+        return;
+      } catch (e) {
+        failedVideoIds?.add(candidateVideo.id.value);
+        lastPrimaryErr = e;
+      }
+    }
+    throw lastPrimaryErr ?? Exception('No se pudo descargar la fuente inicial');
+  }
+
+  Future<void> _downloadAndMasterSpecificVideo({
+    required DownloadTask task,
+    required Video audioSourceVideo,
+    required Video metadataVideo,
+    required String author,
+    required Function() onSuccess,
+    bool simpleMasterFallback = false,
+  }) async {
     task.preferredYoutubeId = audioSourceVideo.id.value;
+    final manifest = await _fetchManifestSafely(audioSourceVideo.id);
 
-    StreamManifest manifest;
-    try {
-      manifest = await _fetchManifestSafely(audioSourceVideo.id);
-    } catch (_) {
-      audioSourceVideo = video;
-      manifest = await _fetchManifestSafely(video.id);
-    }
-
-    // Priorizar muxed en el cliente Android de youtube_explode_dart porque los streams
-    // adaptativos audioOnly reciben HTTP 403 (bloqueo SABR) y causan bucle infinito en "Iniciando..."
-    StreamInfo? streamInfo;
+    // Construir lista ordenada de streams candidatos (muxed primero por estabilidad SABR, luego audioOnly)
+    final List<StreamInfo> candidateStreams = [];
     if (manifest.muxed.isNotEmpty) {
-      streamInfo = manifest.muxed.withHighestBitrate();
-    } else if (manifest.audioOnly.isNotEmpty) {
-      streamInfo = manifest.audioOnly.withHighestBitrate();
+      candidateStreams.add(manifest.muxed.withHighestBitrate());
     }
-    if (streamInfo == null) throw Exception("No se encontró stream de audio compatible");
+    if (manifest.audioOnly.isNotEmpty) {
+      candidateStreams.add(manifest.audioOnly.withHighestBitrate());
+    }
+    if (candidateStreams.isEmpty) {
+      throw Exception("No se encontró stream de audio compatible");
+    }
 
     Directory tempDir = await getTemporaryDirectory();
     final baseDisplayTitle = (task.preferredTitle != null && task.preferredTitle!.trim().isNotEmpty)
         ? task.preferredTitle!.trim()
-        : video.title;
+        : metadataVideo.title;
     String safeTitle = baseDisplayTitle.replaceAll(RegExp(r'[<>:"/\\|?*]'), '').trim();
     if (safeTitle.isEmpty) safeTitle = 'NovaMusic_${DateTime.now().millisecondsSinceEpoch}';
-    final ext = streamInfo.container.name.toLowerCase();
-    File tempVideoFile = File('${tempDir.path}/${task.id}.$ext');
 
-    if (await tempVideoFile.exists()) await tempVideoFile.delete();
+    File? downloadedTempFile;
+    Object? streamErr;
+    for (final streamInfo in candidateStreams) {
+      final ext = streamInfo.container.name.toLowerCase();
+      final tempFile = File('${tempDir.path}/${task.id}_${audioSourceVideo.id.value}.$ext');
+      if (await tempFile.exists()) await tempFile.delete();
 
-    task.status = "Iniciando descarga...";
-    notifyListeners();
+      task.status = "Iniciando descarga...";
+      _syncMusicTaskToHistory(task);
+      notifyListeners();
 
-    var stream = _yt.videos.streamsClient.get(streamInfo);
-    var fileStream = tempVideoFile.openWrite(mode: FileMode.write);
-    var totalBytes = streamInfo.size.totalBytes;
-    var receivedBytes = 0;
+      var stream = _yt.videos.streamsClient.get(streamInfo);
+      var fileStream = tempFile.openWrite(mode: FileMode.write);
+      var totalBytes = streamInfo.size.totalBytes;
+      var receivedBytes = 0;
 
-    try {
-      await for (var data in stream.timeout(const Duration(seconds: 12))) {
-        receivedBytes += data.length;
-        fileStream.add(data);
-        double currentProgress = totalBytes > 0 ? (receivedBytes / totalBytes) : 0.0;
+      try {
+        await for (var data in stream.timeout(const Duration(seconds: 15))) {
+          receivedBytes += data.length;
+          fileStream.add(data);
+          double currentProgress = totalBytes > 0 ? (receivedBytes / totalBytes) : 0.0;
 
-        if (currentProgress - task.progress > 0.02 || currentProgress >= 1.0) {
-          task.progress = currentProgress.clamp(0.0, 1.0);
-          task.status = 'Descargando: ${_formatBytes(receivedBytes)} / ${_formatBytes(totalBytes)}';
-          notifyListeners();
-          if (!kIsWeb && Platform.isAndroid) {
-            _showProgressNotification(task, (task.progress * 100).toInt(), task.status);
+          if (currentProgress - task.progress > 0.03 || currentProgress >= 1.0) {
+            task.progress = currentProgress.clamp(0.0, 1.0);
+            task.status = 'Descargando: ${_formatBytes(receivedBytes)} / ${_formatBytes(totalBytes)}';
+            _syncMusicTaskToHistory(task);
+            notifyListeners();
+            if (!kIsWeb && Platform.isAndroid) {
+              _showProgressNotification(task, (task.progress * 100).toInt(), task.status);
+            }
           }
         }
+        await fileStream.flush();
+        await fileStream.close();
+        if (receivedBytes > 10240) {
+          downloadedTempFile = tempFile;
+          break;
+        }
+        streamErr = Exception('Descarga vacía ($receivedBytes bytes)');
+        if (await tempFile.exists()) await tempFile.delete();
+      } catch (e) {
+        try {
+          await fileStream.flush();
+          await fileStream.close();
+        } catch (_) {}
+        if (await tempFile.exists()) await tempFile.delete().catchError((_) => tempFile);
+        streamErr = e;
       }
-    } finally {
-      await fileStream.flush();
-      await fileStream.close();
     }
 
-    if (receivedBytes == 0) {
-      throw Exception("Descarga vacía (0 bytes)");
+    if (downloadedTempFile == null) {
+      throw streamErr ?? Exception('Error descargando stream');
     }
 
     task.status = 'Masterizando a MP3 320kbps...';
     task.progress = -1.0;
+    _syncMusicTaskToHistory(task);
     notifyListeners();
     if (!kIsWeb && Platform.isAndroid) {
       _showProgressNotification(task, -1, "Masterizando audio de estudio 320kbps...");
@@ -1521,7 +1917,9 @@ class DownloaderProvider extends ChangeNotifier {
     File tempThumbFile = File('${tempDir.path}/${task.id}_thumb.jpg');
     bool hasThumbnail = false;
     try {
-      final thumbUrl = video.thumbnails.maxResUrl.isNotEmpty ? video.thumbnails.maxResUrl : video.thumbnails.highResUrl;
+      final thumbUrl = metadataVideo.thumbnails.maxResUrl.isNotEmpty
+          ? metadataVideo.thumbnails.maxResUrl
+          : metadataVideo.thumbnails.highResUrl;
       final thumbRes = await http.get(Uri.parse(thumbUrl)).timeout(const Duration(seconds: 4));
       if (thumbRes.statusCode == 200) {
         await tempThumbFile.writeAsBytes(thumbRes.bodyBytes);
@@ -1532,124 +1930,129 @@ class DownloaderProvider extends ChangeNotifier {
     File tempAudioFile = File('${tempDir.path}/${task.id}.mp3');
     if (await tempAudioFile.exists()) await tempAudioFile.delete();
 
-    // Cadena de masterización en tiempo real sin buffering en RAM (evita que FFmpeg se congele):
-    String afFilter = studioMasterAndTrimSilenceFilter;
     final safeMetaTitle = baseDisplayTitle.replaceAll('"', '');
     final safeMetaArtist = author.replaceAll('"', '');
     String metadata = '-metadata title="$safeMetaTitle" -metadata artist="$safeMetaArtist"';
     String audioCodecFlags = '-ar 44100 -ac 2 -b:a 320k';
 
     String command;
-    if (hasThumbnail) {
-      command = '-y -i "${tempVideoFile.path}" -i "${tempThumbFile.path}" -map 0:a -map 1:v $afFilter $audioCodecFlags -c:v mjpeg -id3v2_version 3 -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" $metadata "${tempAudioFile.path}"';
+    if (!simpleMasterFallback) {
+      String afFilter = studioMasterAndTrimSilenceFilter;
+      if (hasThumbnail) {
+        command = '-y -i "${downloadedTempFile.path}" -i "${tempThumbFile.path}" -map 0:a -map 1:v $afFilter $audioCodecFlags -c:v mjpeg -id3v2_version 3 -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" $metadata "${tempAudioFile.path}"';
+      } else {
+        command = '-y -i "${downloadedTempFile.path}" -vn $afFilter $audioCodecFlags $metadata "${tempAudioFile.path}"';
+      }
     } else {
-      command = '-y -i "${tempVideoFile.path}" -vn $afFilter $audioCodecFlags $metadata "${tempAudioFile.path}"';
+      command = '-y -i "${downloadedTempFile.path}" -vn $audioCodecFlags $metadata "${tempAudioFile.path}"';
     }
 
     var session = await FFmpegKit.execute(command);
     var returnCode = await session.getReturnCode();
 
     if (!ReturnCode.isSuccess(returnCode)) {
-      // Fallback directo a 320kbps sin filtros complejos si algún contenedor falla
       if (hasThumbnail) {
-        command = '-y -i "${tempVideoFile.path}" -i "${tempThumbFile.path}" -map 0:a -map 1:v $audioCodecFlags -c:v mjpeg -id3v2_version 3 -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" $metadata "${tempAudioFile.path}"';
+        command = '-y -i "${downloadedTempFile.path}" -i "${tempThumbFile.path}" -map 0:a -map 1:v $audioCodecFlags -c:v mjpeg -id3v2_version 3 -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" $metadata "${tempAudioFile.path}"';
       } else {
-        command = '-y -i "${tempVideoFile.path}" -vn $audioCodecFlags $metadata "${tempAudioFile.path}"';
+        command = '-y -i "${downloadedTempFile.path}" -vn $audioCodecFlags $metadata "${tempAudioFile.path}"';
       }
       session = await FFmpegKit.execute(command);
       returnCode = await session.getReturnCode();
     }
 
-    if (ReturnCode.isSuccess(returnCode)) {
-      await _autoSaveToDownloads(task, tempAudioFile.path, '$safeTitle.mp3', onSuccess);
-    } else {
-      throw Exception('FFmpeg falló');
+    try {
+      if (ReturnCode.isSuccess(returnCode) && await tempAudioFile.exists()) {
+        await _autoSaveToDownloads(task, tempAudioFile.path, '$safeTitle.mp3', onSuccess);
+      } else {
+        throw Exception('FFmpeg falló');
+      }
+    } finally {
+      if (await downloadedTempFile.exists()) await downloadedTempFile.delete().catchError((_) => downloadedTempFile!);
+      if (await tempAudioFile.exists()) await tempAudioFile.delete().catchError((_) => tempAudioFile);
+      if (await tempThumbFile.exists()) await tempThumbFile.delete().catchError((_) => tempThumbFile);
     }
-
-    if (await tempVideoFile.exists()) await tempVideoFile.delete();
-    if (await tempAudioFile.exists()) await tempAudioFile.delete();
-    if (await tempThumbFile.exists()) await tempThumbFile.delete();
   }
 
-  Future<void> _downloadFallbackSearchMethod(DownloadTask task, Function() onSuccess) async {
-    final fallbackQuery = (task.preferredTitle != null && task.preferredTitle!.isNotEmpty)
-        ? '${task.preferredArtist ?? ""} ${task.preferredTitle} audio'
-        : '${task.url} audio';
-    final results = (await _yt.search.search(fallbackQuery).timeout(const Duration(seconds: 12))).toList();
-    if (results.isEmpty) throw Exception('Sin resultados de respaldo');
+  Future<void> _downloadFallbackSearchMethod(
+    DownloadTask task,
+    Function() onSuccess,
+    Set<String> failedVideoIds,
+  ) async {
+    await _ensureCleanMetadataForFallback(task);
 
-    Video? workingVideo;
-    StreamInfo? workingStream;
-    for (final candidate in results.take(4)) {
+    final rawTitle = (task.preferredTitle != null && task.preferredTitle!.trim().isNotEmpty)
+        ? task.preferredTitle!.trim()
+        : (task.title != 'Obteniendo información...' ? task.title.trim() : task.url.trim());
+    final cleanTitle = rawTitle
+        .replaceAll(RegExp(r'\[.*?\]|\(.*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final cleanArtist = (task.preferredArtist ?? '')
+        .replaceAll(RegExp(r'VEVO|- Topic', caseSensitive: false), '')
+        .trim();
+
+    if (cleanTitle.isEmpty || cleanTitle.startsWith('http')) {
+      throw Exception('Sin título válido para búsqueda alternativa');
+    }
+
+    final List<String> queries = [
+      if (cleanArtist.isNotEmpty && !cleanTitle.toLowerCase().contains(cleanArtist.toLowerCase()))
+        '$cleanArtist $cleanTitle official audio',
+      '$cleanTitle official audio',
+      if (cleanArtist.isNotEmpty) '$cleanArtist $cleanTitle lyrics' else '$cleanTitle lyrics',
+      cleanTitle,
+    ].toSet().toList();
+
+    final List<Video> candidatePool = [];
+    final Set<String> seenIds = {...failedVideoIds};
+
+    for (final q in queries) {
+      if (candidatePool.length >= 8) break;
       try {
-        final manifest = await _fetchManifestSafely(candidate.id);
-        if (manifest.muxed.isNotEmpty) {
-          workingVideo = candidate;
-          workingStream = manifest.muxed.withHighestBitrate();
-          break;
-        } else if (manifest.audioOnly.isNotEmpty) {
-          workingVideo = candidate;
-          workingStream = manifest.audioOnly.withHighestBitrate();
-          break;
+        final found = (await _yt.search.search(q).timeout(const Duration(seconds: 10))).toList();
+        found.sort((a, b) => getAudioQualityScore(b).compareTo(getAudioQualityScore(a)));
+        for (final v in found) {
+          if (seenIds.add(v.id.value)) {
+            candidatePool.add(v);
+            if (candidatePool.length >= 8) break;
+          }
         }
       } catch (_) {}
     }
 
-    if (workingVideo == null || workingStream == null) {
-      throw Exception('Ningún stream alternativo funcionó');
+    if (candidatePool.isEmpty) {
+      throw Exception('Sin resultados alternativos en YouTube');
     }
 
-    task.preferredYoutubeId = workingVideo.id.value;
-    final baseDisplayTitle = (task.preferredTitle != null && task.preferredTitle!.trim().isNotEmpty)
-        ? task.preferredTitle!.trim()
-        : workingVideo.title;
-    task.title = baseDisplayTitle;
-
-    Directory tempDir = await getTemporaryDirectory();
-    final ext = workingStream.container.name.toLowerCase();
-    File tempVideoFile = File('${tempDir.path}/${task.id}_fb.$ext');
-    File tempAudioFile = File('${tempDir.path}/${task.id}_fb.mp3');
-
-    var stream = _yt.videos.streamsClient.get(workingStream);
-    var fileStream = tempVideoFile.openWrite(mode: FileMode.write);
-    var totalBytes = workingStream.size.totalBytes;
-    var receivedBytes = 0;
-
-    try {
-      await for (var data in stream.timeout(const Duration(seconds: 15))) {
-        receivedBytes += data.length;
-        fileStream.add(data);
-        if (totalBytes > 0) {
-          double currentProgress = receivedBytes / totalBytes;
-          if (currentProgress - task.progress > 0.03 || currentProgress >= 1.0) {
-            task.progress = currentProgress.clamp(0.0, 1.0);
-            task.status = 'Descargando: ${_formatBytes(receivedBytes)} / ${_formatBytes(totalBytes)}';
-            notifyListeners();
-          }
-        }
+    final int maxAttempts = candidatePool.length < 6 ? candidatePool.length : 6;
+    Object? lastErr;
+    for (int i = 0; i < maxAttempts; i++) {
+      final candidate = candidatePool[i];
+      task.status = 'Probando fuente alternativa (${i + 1}/$maxAttempts)...';
+      task.progress = -1.0;
+      _syncMusicTaskToHistory(task);
+      notifyListeners();
+      if (!kIsWeb && Platform.isAndroid) {
+        _showProgressNotification(task, -1, 'Probando versión alternativa (${i + 1}/$maxAttempts)...');
       }
-    } finally {
-      await fileStream.flush();
-      await fileStream.close();
+
+      try {
+        await _downloadAndMasterSpecificVideo(
+          task: task,
+          audioSourceVideo: candidate,
+          metadataVideo: candidate,
+          author: cleanArtist.isNotEmpty ? cleanArtist : candidate.author,
+          onSuccess: onSuccess,
+          simpleMasterFallback: i >= 2,
+        );
+        return;
+      } catch (e) {
+        failedVideoIds.add(candidate.id.value);
+        lastErr = e;
+      }
     }
 
-    final safeMetaTitle = baseDisplayTitle.replaceAll('"', '');
-    final safeMetaArtist = (task.preferredArtist ?? workingVideo.author).replaceAll('"', '');
-    final cmd = '-y -i "${tempVideoFile.path}" -vn -ar 44100 -ac 2 -b:a 320k -metadata title="$safeMetaTitle" -metadata artist="$safeMetaArtist" "${tempAudioFile.path}"';
-    final session = await FFmpegKit.execute(cmd);
-    final rc = await session.getReturnCode();
-
-    String safeTitle = baseDisplayTitle.replaceAll(RegExp(r'[<>:"/\\|?*]'), '').trim();
-    if (safeTitle.isEmpty) safeTitle = 'NovaMusic_${DateTime.now().millisecondsSinceEpoch}';
-
-    if (ReturnCode.isSuccess(rc) && await tempAudioFile.exists()) {
-      await _autoSaveToDownloads(task, tempAudioFile.path, '$safeTitle.mp3', onSuccess);
-    } else {
-      await _autoSaveToDownloads(task, tempVideoFile.path, '$safeTitle.mp3', onSuccess);
-    }
-
-    if (await tempVideoFile.exists()) await tempVideoFile.delete();
-    if (await tempAudioFile.exists()) await tempAudioFile.delete();
+    throw lastErr ?? Exception('Ninguna fuente alternativa de YouTube funcionó');
   }
 
   Future<void> _autoSaveToDownloads(DownloadTask task, String tempPath, String fileName, Function() onSuccess) async {
@@ -1666,9 +2069,11 @@ class DownloaderProvider extends ChangeNotifier {
         await MediaScanner.loadMedia(path: finalPath);
       }
 
-      task.status = '¡Guardado!';
+      task.status = '¡Guardado en tu música!';
       task.progress = 1.0;
       task.isDownloading = false;
+      task.hasError = false;
+      _syncMusicTaskToHistory(task, persist: true);
       notifyListeners();
 
       // Auto-registrar o actualizar youtube_id en la biblioteca en la nube del usuario actual
@@ -1745,6 +2150,7 @@ class DownloaderProvider extends ChangeNotifier {
       task.status = 'Error al guardar archivo.';
       task.hasError = true;
       task.isDownloading = false;
+      _syncMusicTaskToHistory(task, persist: true);
       notifyListeners();
       if (!kIsWeb && Platform.isAndroid) {
         _showErrorNotification(task);

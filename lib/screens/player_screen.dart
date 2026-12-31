@@ -5,6 +5,7 @@ import 'package:audio_video_progress_bar/audio_video_progress_bar.dart';
 import 'package:just_audio/just_audio.dart';
 import '../providers/audio_provider.dart';
 import '../providers/downloader_provider.dart';
+import '../providers/theme_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/lyrics_service.dart';
 import '../widgets/device_output_dialog.dart';
@@ -132,10 +133,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ),
         centerTitle: true,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.queue_music_rounded, color: Colors.white),
-            tooltip: 'Cola de reproducción',
-            onPressed: () => showQueueBottomSheet(context),
+          Selector<AudioProvider, int>(
+            selector: (_, p) => p.upNextQueue.length,
+            builder: (context, queueCount, _) {
+              return IconButton(
+                icon: Badge(
+                  isLabelVisible: queueCount > 0,
+                  label: Text('$queueCount', style: const TextStyle(fontSize: 10)),
+                  backgroundColor: Theme.of(context).primaryColor,
+                  child: Icon(
+                    Icons.queue_music_rounded,
+                    color: queueCount > 0 ? ThemeProvider.accentColor(context) : Colors.white,
+                  ),
+                ),
+                tooltip: 'Cola de reproducción',
+                onPressed: () => showQueueBottomSheet(context),
+              );
+            },
           ),
           IconButton(
             icon: const Icon(Icons.equalizer, color: Colors.white),
@@ -562,7 +576,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                     color: mode == 'smart_shuffle'
                                         ? Colors.amberAccent
                                         : (mode == 'shuffle_local'
-                                            ? const Color(0xFFB388FF)
+                                            ? ThemeProvider.accentColor(context)
                                             : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7)),
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w600,

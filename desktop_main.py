@@ -82,7 +82,7 @@ def get_local_music_files():
         try:
             for fname in os.listdir(d):
                 lower = fname.lower()
-                if lower.endswith(('.mp3', '.m4a', '.wav', '.webm')):
+                if lower.endswith(('.mp3', '.m4a', '.wav', '.ogg', '.flac')):
                     full_path = os.path.join(d, fname)
                     if not os.path.isfile(full_path):
                         continue
@@ -147,6 +147,92 @@ def find_local_audio_file(query_or_title: str, title: str = "", artist: str = ""
                 return f["path"]
     return None
 
+def _search_yt_video_ids(query: str, max_results: int = 6):
+    ids = []
+    if not query:
+        return ids
+    try:
+        search_req = urllib.request.Request(
+            "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+            data=json.dumps({
+                "context": {
+                    "client": {
+                        "clientName": "WEB",
+                        "clientVersion": "2.20250101.00.00"
+                    }
+                },
+                "query": query
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(search_req, timeout=10) as r:
+            text = r.read().decode("utf-8", errors="ignore")
+            for m in re.finditer(r'"videoId":"([a-zA-Z0-9_-]{11})"', text):
+                vid = m.group(1)
+                if vid not in ids:
+                    ids.append(vid)
+                    if len(ids) >= max_results:
+                        break
+    except Exception:
+        pass
+    return ids
+
+
+def _resolve_single_yt_video_stream(video_id: str, android_ua: str):
+    if not video_id:
+        return None
+    try:
+        player_req = urllib.request.Request(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            data=json.dumps({
+                "context": {
+                    "client": {
+                        "clientName": "ANDROID",
+                        "clientVersion": "20.10.38",
+                        "androidSdkVersion": 34
+                    }
+                },
+                "videoId": video_id
+            }).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": android_ua
+            },
+        )
+        with urllib.request.urlopen(player_req, timeout=10) as r:
+            data = json.loads(r.read().decode("utf-8"))
+            streaming_data = data.get("streamingData", {})
+            formats = streaming_data.get("formats", [])
+            adaptive = streaming_data.get("adaptiveFormats", [])
+
+            candidate_urls = []
+            for f in formats:
+                if f.get("url"):
+                    candidate_urls.append(f["url"])
+            audio_candidates = [
+                f for f in adaptive
+                if f.get("url") and "audio" in f.get("mimeType", "")
+            ]
+            audio_candidates.sort(key=lambda x: x.get("bitrate", 0), reverse=True)
+            for f in audio_candidates:
+                candidate_urls.append(f["url"])
+
+            for cand_url in candidate_urls:
+                try:
+                    probe_req = urllib.request.Request(
+                        cand_url,
+                        headers={"User-Agent": android_ua, "Range": "bytes=0-64"},
+                    )
+                    with urllib.request.urlopen(probe_req, timeout=5) as pr:
+                        if pr.status in (200, 206):
+                            return cand_url
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return None
+
+
 def resolve_yt_stream(video_id="", query=""):
     cache_key = f"{video_id}|{query}".strip().lower()
     now = time.time()
@@ -156,99 +242,57 @@ def resolve_yt_stream(video_id="", query=""):
             return cached["url"]
 
     android_ua = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
-    try:
-        if not video_id and query:
-            search_req = urllib.request.Request(
-                "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
-                data=json.dumps({
-                    "context": {
-                        "client": {
-                            "clientName": "WEB",
-                            "clientVersion": "2.20250101.00.00"
-                        }
-                    },
-                    "query": f"{query} official audio"
-                }).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(search_req, timeout=10) as r:
-                text = r.read().decode("utf-8", errors="ignore")
-                m = re.search(r'"videoId":"([a-zA-Z0-9_-]{11})"', text)
-                if m:
-                    video_id = m.group(1)
+    candidate_ids = []
+    if video_id:
+        candidate_ids.append(video_id)
+    if query:
+        for alt_id in _search_yt_video_ids(f"{query} official audio", max_results=5):
+            if alt_id not in candidate_ids:
+                candidate_ids.append(alt_id)
+        if len(candidate_ids) < 4:
+            for alt_id in _search_yt_video_ids(f"{query} lyrics", max_results=4):
+                if alt_id not in candidate_ids:
+                    candidate_ids.append(alt_id)
 
-        if video_id:
-            player_req = urllib.request.Request(
-                "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-                data=json.dumps({
-                    "context": {
-                        "client": {
-                            "clientName": "ANDROID",
-                            "clientVersion": "20.10.38",
-                            "androidSdkVersion": 34
-                        }
-                    },
-                    "videoId": video_id
-                }).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "User-Agent": android_ua
-                },
-            )
-            with urllib.request.urlopen(player_req, timeout=10) as r:
-                data = json.loads(r.read().decode("utf-8"))
-                streaming_data = data.get("streamingData", {})
-                formats = streaming_data.get("formats", [])
-                adaptive = streaming_data.get("adaptiveFormats", [])
+    for vid in candidate_ids[:6]:
+        resolved = _resolve_single_yt_video_stream(vid, android_ua)
+        if resolved:
+            with _cache_lock:
+                _stream_cache[cache_key] = {"url": resolved, "ts": now}
+            return resolved
 
-                # IMPORTANTE: Priorizar `formats` (muxed MP4) porque `adaptiveFormats` en ANDROID
-                # recibe bloqueo SABR (HTTP 403 Forbidden), mientras que `formats` responde 200 OK inmediato.
-                candidate_urls = []
-                for f in formats:
-                    if f.get("url"):
-                        candidate_urls.append(f["url"])
-                audio_candidates = [
-                    f for f in adaptive
-                    if f.get("url") and "audio" in f.get("mimeType", "")
-                ]
-                audio_candidates.sort(key=lambda x: x.get("bitrate", 0), reverse=True)
-                for f in audio_candidates:
-                    candidate_urls.append(f["url"])
-
-                for cand_url in candidate_urls:
-                    try:
-                        probe_req = urllib.request.Request(
-                            cand_url,
-                            headers={"User-Agent": android_ua, "Range": "bytes=0-64"},
-                        )
-                        with urllib.request.urlopen(probe_req, timeout=5) as pr:
-                            if pr.status in (200, 206):
-                                with _cache_lock:
-                                    _stream_cache[cache_key] = {"url": cand_url, "ts": now}
-                                return cand_url
-                    except Exception:
-                        continue
-    except Exception:
-        pass
-
-    # Respaldo con yt_dlp si está disponible en el sistema
+    # Respaldo con yt_dlp probando múltiples resultados alternativos si el primero falla
     try:
         import yt_dlp
-        target = f"https://www.youtube.com/watch?v={video_id}" if video_id else f"ytsearch1:{query} official audio"
+        targets = []
+        if video_id:
+            targets.append(f"https://www.youtube.com/watch?v={video_id}")
+        if query:
+            targets.append(f"ytsearch3:{query} official audio")
+            targets.append(f"ytsearch3:{query} audio")
         ydl_opts = {
             "format": "bestaudio[ext=m4a]/bestaudio/best",
             "quiet": True,
             "no_warnings": True,
+            "ignoreerrors": True,
         }
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(target, download=False)
-            if "entries" in info and info["entries"]:
-                info = info["entries"][0]
-            dl_url = info.get("url")
-            if dl_url:
-                with _cache_lock:
-                    _stream_cache[cache_key] = {"url": dl_url, "ts": now}
-                return dl_url
+            for target in targets:
+                try:
+                    info = ydl.extract_info(target, download=False)
+                    if not info:
+                        continue
+                    entries = info.get("entries") if "entries" in info else [info]
+                    for entry in (entries or []):
+                        if not entry:
+                            continue
+                        dl_url = entry.get("url")
+                        if dl_url:
+                            with _cache_lock:
+                                _stream_cache[cache_key] = {"url": dl_url, "ts": now}
+                            return dl_url
+                except Exception:
+                    continue
     except Exception:
         pass
 
