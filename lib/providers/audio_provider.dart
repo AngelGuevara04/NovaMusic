@@ -64,6 +64,7 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   int _smartShuffleLocalCounter = 0;
   int? _activeLocalSongId;
   DateTime? _activeLocalSongStartedAt;
+  DateTime _lastManualTrackSwitchAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _isSwitchingTrack = false;
   int _playRequestSeq = 0;
   Future<void> Function(List<Map<String, dynamic>> missing)? onMissingCloudSongsDetected;
@@ -1831,10 +1832,18 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
           !_isAutoAdvancing &&
           !_isConnectingCloudStream &&
           !_isLoadingDiscovery &&
-          !isControllingRemoteDevice) {
+          !isControllingRemoteDevice &&
+          DateTime.now().difference(_lastManualTrackSwitchAt).inMilliseconds >= 1500) {
+        final int completedSeq = _playRequestSeq;
+        final int? completedSongId = _currentPlayingSong?.id;
         _isAutoAdvancing = true;
         Future.microtask(() async {
           try {
+            if (completedSeq != _playRequestSeq ||
+                _currentPlayingSong?.id != completedSongId ||
+                _isSwitchingTrack) {
+              return;
+            }
             if (_upNextQueue.isNotEmpty) {
               await nextSong(forceLocal: true);
             } else if (_playbackMode == 'smart_shuffle') {
@@ -1859,8 +1868,13 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
             _isPlaying &&
             !_isCrossfading &&
             !_isAutoAdvancing &&
+            !_isSwitchingTrack &&
+            !_isConnectingCloudStream &&
+            !_isLoadingDiscovery &&
             _loopMode != LoopMode.one &&
-            _totalDuration > Duration(seconds: _crossfadeSeconds + 4)) {
+            _audioPlayer.processingState == ProcessingState.ready &&
+            DateTime.now().difference(_lastManualTrackSwitchAt).inSeconds >= 4 &&
+            _totalDuration > Duration(seconds: _crossfadeSeconds + 6)) {
           final remainingMs = (_totalDuration - position).inMilliseconds;
           if (remainingMs > 200 && remainingMs <= _crossfadeSeconds * 1000) {
             unawaited(_triggerCrossfadeTransition());
@@ -1896,12 +1910,14 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
             final matchedSong = songs[matchedIdx];
             final changed = _currentIndex != matchedIdx || _currentPlayingSong?.id != matchedSong.id;
             if (changed) {
-              // En Modo Inteligente: 1 Canción Local -> 1 Recomendación (pre-cargada sin silencios)
-              // SOLO disparar si la canción actual realmente llegó al final (nunca a media canción ni al inicio)
-              final bool songReachedEnd = _totalDuration > const Duration(seconds: 8)
-                  ? _currentPosition >= (_totalDuration - const Duration(seconds: 6))
-                  : (_activeLocalSongStartedAt != null &&
-                      DateTime.now().difference(_activeLocalSongStartedAt!).inSeconds >= 10);
+              // En Modo Inteligente: 1 Canción Local -> 1 Recomendación (pre-cargada sin silencios).
+              // NUNCA cortar una canción en curso: exigir que la pista anterior realmente haya llegado
+              // al final de su duración real y que no estemos cerca de un cambio manual de pista/modo.
+              final bool enoughTimeSinceSwitch =
+                  DateTime.now().difference(_lastManualTrackSwitchAt).inMilliseconds >= 3000;
+              final bool songReachedEnd = enoughTimeSinceSwitch &&
+                  _totalDuration > const Duration(seconds: 10) &&
+                  _currentPosition >= (_totalDuration - const Duration(seconds: 3));
               if (_playbackMode == 'smart_shuffle' &&
                   !_isSwitchingTrack &&
                   !_isAutoAdvancing &&
@@ -1911,10 +1927,12 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
                   _activeLocalSongId != null &&
                   matchedSong.id != _activeLocalSongId &&
                   songReachedEnd) {
+                final int triggerSeq = _playRequestSeq;
                 _activeLocalSongId = null;
                 _isAutoAdvancing = true;
                 Future.microtask(() async {
                   try {
+                    if (triggerSeq != _playRequestSeq || _isSwitchingTrack) return;
                     await playNextDiscoverySong();
                   } finally {
                     _isAutoAdvancing = false;
@@ -2520,14 +2538,34 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       return;
     }
 
+    // Si está sonando una pista única (Descubrimiento, Nube o canción local en Modo Inteligente),
+    // NO reconstruir ni interrumpir el reproductor mientras suena.
+    if (_isSingleTrackSource || isPlayingDiscoverySong) {
+      if (currentSongId != null && !isPlayingDiscoverySong) {
+        final newIndex = songs.indexWhere((s) => s.id == currentSongId);
+        if (newIndex != -1) {
+          _currentIndex = newIndex;
+        }
+      }
+      _needsPlaylistRebuild = true;
+      notifyListeners();
+      return;
+    }
+
     if (currentSongId != null) {
       final newIndex = songs.indexWhere((s) => s.id == currentSongId);
       if (newIndex != -1) {
         _currentIndex = newIndex;
-        await _setupAudioSource(
-          initialIndex: newIndex,
-          initialPosition: savedPosition,
-        );
+        _lastManualTrackSwitchAt = DateTime.now();
+        _isSwitchingTrack = true;
+        try {
+          await _setupAudioSource(
+            initialIndex: newIndex,
+            initialPosition: savedPosition,
+          );
+        } finally {
+          _isSwitchingTrack = false;
+        }
         if (wasPlaying) {
           try {
             await _audioPlayer.play();
@@ -2620,9 +2658,14 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
         }
       }
 
+      _lastManualTrackSwitchAt = DateTime.now();
       _isSingleTrackSource = true;
       _currentIndex = index;
       _currentPlayingSong = song;
+      _currentPosition = initialPosition;
+      _totalDuration = (song.duration ?? 0) > 0
+          ? Duration(milliseconds: song.duration!)
+          : Duration.zero;
       _isPlaying = false;
       _isConnectingCloudStream = true;
       notifyListeners();
@@ -2638,17 +2681,31 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
 
       if (kIsWeb) {
         // En PC / Web usar el proxy local libre de CORS (/api/stream)
+        _isSwitchingTrack = true;
         try {
-          await _audioPlayer.stop();
-        } catch (_) {}
-        final queryStr = '${song.title} ${song.artist ?? ""}'.trim();
-        final streamUri = Uri.base.resolve(
-          '/api/stream?id=${Uri.encodeComponent(ytId)}&title=${Uri.encodeComponent(song.title)}&artist=${Uri.encodeComponent(song.artist ?? "")}&q=${Uri.encodeComponent(queryStr)}',
-        );
-        final source = AudioSource.uri(streamUri, tag: mediaItem);
-        await _audioPlayer
-            .setAudioSource(source, initialPosition: initialPosition)
-            .timeout(const Duration(seconds: 20));
+          try {
+            await _audioPlayer.stop();
+          } catch (_) {}
+          if (mySeq != _playRequestSeq) {
+            _isConnectingCloudStream = false;
+            return;
+          }
+          final queryStr = '${song.title} ${song.artist ?? ""}'.trim();
+          final streamUri = Uri.base.resolve(
+            '/api/stream?id=${Uri.encodeComponent(ytId)}&title=${Uri.encodeComponent(song.title)}&artist=${Uri.encodeComponent(song.artist ?? "")}&q=${Uri.encodeComponent(queryStr)}',
+          );
+          final source = AudioSource.uri(streamUri, tag: mediaItem);
+          await _audioPlayer
+              .setAudioSource(source, initialPosition: initialPosition)
+              .timeout(const Duration(seconds: 20));
+        } finally {
+          _isSwitchingTrack = false;
+        }
+        if (mySeq != _playRequestSeq) {
+          _isConnectingCloudStream = false;
+          return;
+        }
+        _lastManualTrackSwitchAt = DateTime.now();
         _currentIndex = index;
         _currentPlayingSong = song;
         _currentPosition = initialPosition;
@@ -2782,6 +2839,7 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     }
 
     final int mySeq = ++_playRequestSeq;
+    _lastManualTrackSwitchAt = DateTime.now();
 
     // Si estaba sonando una canción recomendada y el usuario toca una canción de su lista,
     // limpiar la canción recomendada actual pero MANTENER el modo Aleatorio Inteligente si estaba activo
@@ -2801,9 +2859,10 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     _activeLocalSongId = targetSong.id;
     _activeLocalSongStartedAt = DateTime.now();
     _currentPosition = initialPosition;
-    if ((targetSong.duration ?? 0) > 0) {
-      _totalDuration = Duration(milliseconds: targetSong.duration!);
-    }
+    // Siempre reiniciar la duración total para no heredar la de la canción anterior
+    _totalDuration = (targetSong.duration ?? 0) > 0
+        ? Duration(milliseconds: targetSong.duration!)
+        : Duration.zero;
     _syncLockScreenControls();
 
     // Si estamos en Modo Inteligente ✨, pre-descargar desde ahora la siguiente recomendación
@@ -2819,7 +2878,36 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
 
     _isSwitchingTrack = true;
     try {
-      if (_playlist == null || _needsPlaylistRebuild || _isSingleTrackSource) {
+      if (_playbackMode == 'smart_shuffle') {
+        // En Modo Descubrimiento / Aleatorio Inteligente reproducir la canción local como pista única.
+        // Así ExoPlayer NUNCA cambia de índice antes de tiempo ni dispara currentIndexStream a media canción:
+        // solo avanza al descubrimiento cuando la canción actual termina de verdad (ProcessingState.completed).
+        _isSingleTrackSource = true;
+        _playlist = null;
+        _needsPlaylistRebuild = true;
+        final artistName = (targetSong.artist != null &&
+                targetSong.artist!.isNotEmpty &&
+                targetSong.artist != '<unknown>')
+            ? targetSong.artist!
+            : 'Artista desconocido';
+        final albumName = (targetSong.album != null &&
+                targetSong.album!.isNotEmpty &&
+                targetSong.album != '<unknown>')
+            ? targetSong.album!
+            : 'Álbum desconocido';
+        final songTitle = targetSong.title.trim().isNotEmpty ? targetSong.title.trim() : 'Canción sin título';
+        final singleSource = AudioSource.uri(
+          Uri.parse(targetSong.uri!),
+          tag: MediaItem(
+            id: targetSong.id.toString(),
+            album: albumName,
+            title: songTitle,
+            artist: artistName,
+            artUri: null,
+          ),
+        );
+        await _audioPlayer.setAudioSource(singleSource, initialPosition: initialPosition);
+      } else if (_playlist == null || _needsPlaylistRebuild || _isSingleTrackSource) {
         await _setupAudioSource(initialIndex: index, initialPosition: initialPosition);
       } else {
         try {
@@ -2831,6 +2919,8 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     } finally {
       _isSwitchingTrack = false;
     }
+    if (mySeq != _playRequestSeq) return;
+    _lastManualTrackSwitchAt = DateTime.now();
 
     _currentIndex = index;
     _currentPlayingSong = targetSong;
@@ -3393,20 +3483,35 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   Future<void> playNextDiscoverySong() async {
     if (_isLoadingDiscovery) return;
     final int mySeq = ++_playRequestSeq;
+    _lastManualTrackSwitchAt = DateTime.now();
 
     _isDiscoveryMode = true;
     _isCurrentDiscoverySaved = false;
     await _cleanupUnsavedDiscoveryTempFile();
+    if (mySeq != _playRequestSeq) return;
 
     try {
       // Si ya se estaba pre-cargando una recomendación en segundo plano, esperar unos instantes a que termine
       int waitAttempts = 0;
       while (_isPreloadingDiscovery && _preloadedDiscoverySong == null && waitAttempts < 30) {
+        if (mySeq != _playRequestSeq) {
+          _isLoadingDiscovery = false;
+          _discoveryStatusText = '';
+          notifyListeners();
+          return;
+        }
         _isLoadingDiscovery = true;
         _discoveryStatusText = 'Terminando de preparar recomendación...';
         notifyListeners();
         await Future.delayed(const Duration(milliseconds: 250));
         waitAttempts++;
+      }
+
+      if (mySeq != _playRequestSeq) {
+        _isLoadingDiscovery = false;
+        _discoveryStatusText = '';
+        notifyListeners();
+        return;
       }
 
       Map<String, dynamic>? bundle;
@@ -3457,6 +3562,10 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       _isSingleTrackSource = true;
       _currentPlayingSong = discSong;
       _currentIndex = -1;
+      _currentPosition = Duration.zero;
+      _totalDuration = (discSong.duration ?? 0) > 0
+          ? Duration(milliseconds: discSong.duration!)
+          : Duration.zero;
       _isLoadingDiscovery = false;
       _discoveryStatusText = '';
 
@@ -3469,9 +3578,16 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
           rating: const Rating.newHeartRating(false),
         );
 
-        await _audioPlayer.setAudioSource(
-          AudioSource.uri(Uri.file(tempPath), tag: mediaItem),
-        );
+        _isSwitchingTrack = true;
+        try {
+          await _audioPlayer.setAudioSource(
+            AudioSource.uri(Uri.file(tempPath), tag: mediaItem),
+          );
+        } finally {
+          _isSwitchingTrack = false;
+        }
+        if (mySeq != _playRequestSeq) return;
+        _lastManualTrackSwitchAt = DateTime.now();
         final audioSession = await AudioSession.instance;
         await audioSession.setActive(true);
         _isPlaying = true;
@@ -3701,13 +3817,20 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       }
     }
 
+    _lastManualTrackSwitchAt = DateTime.now();
     _isSwitchingTrack = true;
     try {
-      await _audioPlayer.setShuffleModeEnabled(_isShuffle);
-      if (_isShuffle && _playlist != null) {
-        try {
-          await _audioPlayer.shuffle();
-        } catch (_) {}
+      // En Modo Inteligente (smart_shuffle) elegimos la siguiente canción manualmente al terminar,
+      // por lo que NO llamamos a shuffle() sobre una playlist en reproducción (evita cortes de pista).
+      if (mode == 'smart_shuffle') {
+        await _audioPlayer.setShuffleModeEnabled(false);
+      } else {
+        await _audioPlayer.setShuffleModeEnabled(_isShuffle);
+        if (_isShuffle && _playlist != null) {
+          try {
+            await _audioPlayer.shuffle();
+          } catch (_) {}
+        }
       }
     } finally {
       _isSwitchingTrack = false;
@@ -4182,15 +4305,24 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   Future<void> _triggerCrossfadeTransition() async {
-    if (_isCrossfading) return;
+    if (_isCrossfading || _isSwitchingTrack) return;
+    final int startSeq = _playRequestSeq;
+    final int? startSongId = _currentPlayingSong?.id;
     _isCrossfading = true;
     try {
       final fadeSteps = 8;
       final stepMs = max(80, (_crossfadeSeconds * 500) ~/ fadeSteps);
       for (int i = fadeSteps - 1; i >= 1; i--) {
-        if (!_isPlaying) break;
+        if (!_isPlaying || startSeq != _playRequestSeq || _currentPlayingSong?.id != startSongId || _isSwitchingTrack) {
+          await _audioPlayer.setVolume(1.0);
+          return;
+        }
         await _audioPlayer.setVolume(i / fadeSteps);
         await Future.delayed(Duration(milliseconds: stepMs));
+      }
+      if (!_isPlaying || startSeq != _playRequestSeq || _currentPlayingSong?.id != startSongId || _isSwitchingTrack) {
+        await _audioPlayer.setVolume(1.0);
+        return;
       }
       await _audioPlayer.setVolume(0.12);
       await nextSong(forceLocal: true);
