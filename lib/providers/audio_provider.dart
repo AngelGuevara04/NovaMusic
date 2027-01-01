@@ -12,7 +12,6 @@ import '../services/youtube_audio_source.dart';
 import '../services/nova_audio_background.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:on_audio_query/on_audio_query.dart' hide PlaylistModel;
-import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:media_scanner/media_scanner.dart';
@@ -20,6 +19,8 @@ import 'package:http/http.dart' as http;
 import 'package:ffmpeg_kit_flutter_audio/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_audio/return_code.dart';
 import '../services/equalizer_service.dart';
+import '../services/performance_service.dart';
+import '../services/permission_guard_service.dart';
 import '../services/web_media_helper.dart';
 import 'downloader_provider.dart';
 
@@ -185,6 +186,13 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
         state == AppLifecycleState.detached;
     if (hidden) {
       unawaited(_saveLastPlayedState());
+    } else if (state == AppLifecycleState.resumed && !kIsWeb && Platform.isAndroid) {
+      final hadBefore = PermissionGuardService.instance.hasAudioPermission;
+      unawaited(PermissionGuardService.instance.refreshStatusesSilently().then((hasNow) {
+        if (hasNow && (!hadBefore || _allSongs.isEmpty)) {
+          unawaited(fetchSongs());
+        }
+      }));
     }
     _setAppBackgroundState(hidden);
   }
@@ -649,11 +657,12 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   void _startHeartbeatTimer() {
-    final hbSeconds = _powerSaverMode
-        ? 45
+    final liteMode = _powerSaverMode || PerformanceService.instance.isPerformanceModeActive;
+    final hbSeconds = liteMode
+        ? 60
         : (_isAppInBackground ? 30 : 15);
-    final syncSeconds = _powerSaverMode
-        ? (_isAppInBackground ? 30 : 12)
+    final syncSeconds = liteMode
+        ? (_isAppInBackground ? 45 : 18)
         : (_isAppInBackground ? 10 : 2);
     _heartbeatTimer?.cancel();
     _heartbeatTimer = Timer.periodic(Duration(seconds: hbSeconds), (_) {
@@ -1862,9 +1871,10 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     _audioPlayer.positionStream.listen((position) {
       if (!isControllingRemoteDevice) {
         _currentPosition = position;
-        // Transición suave (Crossfade) antes de terminar la canción (omitir si Modo Ahorro está activo)
+        // Transición suave (Crossfade) antes de terminar la canción (omitir en Modo Ahorro o Modo Rendimiento)
         if (_crossfadeSeconds > 0 &&
             !_powerSaverMode &&
+            !PerformanceService.instance.isPerformanceModeActive &&
             _isPlaying &&
             !_isCrossfading &&
             !_isAutoAdvancing &&
@@ -1882,7 +1892,8 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
         }
         if (!_isAppInBackground) {
           final nowMs = DateTime.now().millisecondsSinceEpoch;
-          if (nowMs - _lastPositionNotifyMs >= 450) {
+          final throttleMs = PerformanceService.instance.isPerformanceModeActive ? 900 : 450;
+          if (nowMs - _lastPositionNotifyMs >= throttleMs) {
             _lastPositionNotifyMs = nowMs;
             notifyListeners();
           }
@@ -2108,6 +2119,7 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   Future<void> checkAndAutoDownloadMissingSongs() async {
+    if (PerformanceService.instance.isPerformanceModeActive) return;
     if (_currentUsername == null || _currentUsername!.isEmpty) return;
     if (onMissingCloudSongsDetected == null || _isAutoDownloadingMissing) return;
     if (_cloudLibrarySongs.isEmpty) return;
@@ -2167,31 +2179,23 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
     }
   }
 
-  Future<void> checkAndRequestPermissions() async {
+  Future<void> checkAndRequestPermissions({BuildContext? context}) async {
     if (kIsWeb) {
       await fetchSongs();
       return;
     }
 
-    // Permiso de notificaciones (Android 13+)
-    if (await Permission.notification.isDenied) {
-      await Permission.notification.request();
-    }
+    final granted = await PermissionGuardService.instance.ensureAudioPermission(
+      context: context,
+      allowPrompt: true,
+      requestNotificationsToo: true,
+    );
 
-    // Permiso de optimización de batería para no detener la música en segundo plano
-    if (await Permission.ignoreBatteryOptimizations.isDenied) {
-      await Permission.ignoreBatteryOptimizations.request();
-    }
-
-    PermissionStatus status = await Permission.audio.status;
-    if (!status.isGranted) {
-      status = await Permission.audio.request();
-    }
-    
-    if (status.isGranted || await Permission.storage.request().isGranted) {
+    if (granted) {
       await fetchSongs();
     } else {
-      print("No se otorgaron permisos de almacenamiento");
+      _isInitialLoading = false;
+      notifyListeners();
     }
   }
 
@@ -2327,13 +2331,29 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       return;
     }
 
+    if (!kIsWeb && Platform.isAndroid) {
+      final hasPerm = await PermissionGuardService.instance.refreshStatusesSilently();
+      if (!hasPerm) {
+        _isInitialLoading = false;
+        notifyListeners();
+        return;
+      }
+    }
+
     final oldSongIds = _visibleSongs.map((s) => s.id).toList();
-    List<SongModel> fetchedSongs = await _audioQuery.querySongs(
-      sortType: null,
-      orderType: OrderType.ASC_OR_SMALLER,
-      uriType: UriType.EXTERNAL,
-      ignoreCase: true,
-    );
+    List<SongModel> fetchedSongs = [];
+    try {
+      fetchedSongs = await _audioQuery.querySongs(
+        sortType: null,
+        orderType: OrderType.ASC_OR_SMALLER,
+        uriType: UriType.EXTERNAL,
+        ignoreCase: true,
+      );
+    } catch (e) {
+      print('querySongs blocked or failed safely (missing permission?): $e');
+      await PermissionGuardService.instance.refreshStatusesSilently();
+      fetchedSongs = [];
+    }
 
     // 2. Obtener canciones de carpetas locales de NovaMusic
     final List<File> directFiles = [];
@@ -3202,6 +3222,7 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
   /// para que al pasar a la recomendación (1 Local <-> 1 Recomendación) el cambio sea instantáneo y sin silencios.
   Future<void> _preloadNextDiscoveryInBackground() async {
     if (_playbackMode != 'smart_shuffle') return;
+    if (PerformanceService.instance.isPerformanceModeActive) return;
     if (_isPreloadingDiscovery || _preloadedDiscoverySong != null) return;
 
     _isPreloadingDiscovery = true;

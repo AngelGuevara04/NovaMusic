@@ -11,6 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../providers/audio_provider.dart';
 import '../screens/home_screen.dart';
 import '../services/device_security_service.dart';
+import '../services/permission_guard_service.dart';
 import 'password_dialogs.dart';
 
 /// Muestra el QR y código de 6 dígitos en un dispositivo SIN sesión (LoginScreen)
@@ -520,10 +521,26 @@ class _AuthorizeDeviceSheetState extends State<_AuthorizeDeviceSheet> {
   void initState() {
     super.initState();
     if (_useCameraMode) {
-      _scannerController = MobileScannerController(
-        detectionSpeed: DetectionSpeed.normal,
-        facing: CameraFacing.back,
-      );
+      WidgetsBinding.instance.addPostFrameCallback((_) => _initCameraWithPermission());
+    }
+  }
+
+  Future<void> _initCameraWithPermission() async {
+    if (!mounted) return;
+    final granted = await PermissionGuardService.instance.ensureCameraPermission(context);
+    if (!mounted) return;
+    if (granted) {
+      setState(() {
+        _scannerController ??= MobileScannerController(
+          detectionSpeed: DetectionSpeed.normal,
+          facing: CameraFacing.back,
+        );
+      });
+    } else {
+      setState(() {
+        _useCameraMode = false;
+        _errorMessage = 'Sin permiso de cámara. Puedes vincular usando el código de 6 caracteres.';
+      });
     }
   }
 
@@ -822,8 +839,8 @@ class _AuthorizeDeviceSheetState extends State<_AuthorizeDeviceSheet> {
                       setState(() {
                         _useCameraMode = true;
                         _errorMessage = null;
-                        _scannerController ??= MobileScannerController();
                       });
+                      _initCameraWithPermission();
                     },
                   ),
                 ),

@@ -6,6 +6,7 @@ import 'package:just_audio/just_audio.dart';
 import '../providers/audio_provider.dart';
 import '../providers/downloader_provider.dart';
 import '../providers/theme_provider.dart';
+import '../services/performance_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/lyrics_service.dart';
 import '../widgets/device_output_dialog.dart';
@@ -201,13 +202,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             child: Container(
                               decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(30),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Theme.of(context).primaryColor.withValues(alpha: 0.28),
-                                    blurRadius: 28,
-                                    spreadRadius: 4,
-                                  ),
-                                ],
+                                boxShadow: PerformanceService.instance.isPerformanceModeActive
+                                    ? const []
+                                    : [
+                                        BoxShadow(
+                                          color: Theme.of(context).primaryColor.withValues(alpha: 0.28),
+                                          blurRadius: 28,
+                                          spreadRadius: 4,
+                                        ),
+                                      ],
                               ),
                               child: SongArtworkWidget(
                                 song: song,
@@ -391,49 +394,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 ),
                               ),
                             ),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(20),
-                              onTap: () => showQueueBottomSheet(context),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: provider.hasCustomQueue
-                                      ? Theme.of(context).primaryColor.withValues(alpha: 0.2)
-                                      : Colors.white10,
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: provider.hasCustomQueue
-                                        ? Theme.of(context).primaryColor.withValues(alpha: 0.65)
-                                        : Colors.white24,
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.queue_music_rounded,
-                                      color: provider.hasCustomQueue
-                                          ? ThemeProvider.accentColor(context)
-                                          : Colors.white70,
-                                      size: 18,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      provider.hasCustomQueue
-                                          ? 'Cola (${provider.upNextQueue.length})'
-                                          : 'Cola',
-                                      style: TextStyle(
-                                        color: provider.hasCustomQueue
-                                            ? ThemeProvider.accentColor(context)
-                                            : Colors.white70,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
                             if (isCloud)
                               InkWell(
                                 borderRadius: BorderRadius.circular(20),
@@ -606,29 +566,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           children: [
                             InkWell(
                               borderRadius: BorderRadius.circular(14),
-                              onTap: () => audioProvider.cyclePlaybackMode(),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.08),
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                                child: Text(
-                                  'Modo: ${audioProvider.playbackModeLabel}',
-                                  style: TextStyle(
-                                    color: mode == 'smart_shuffle'
-                                        ? Colors.amberAccent
-                                        : (mode == 'shuffle_local'
-                                            ? ThemeProvider.accentColor(context)
-                                            : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7)),
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(14),
                               onTap: () {
                                 const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
                                 final curIdx = speeds.indexWhere((s) => (s - audioProvider.playbackSpeed).abs() < 0.05);
@@ -647,7 +584,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                       : null,
                                 ),
                                 child: Text(
-                                  '⚡ ${audioProvider.playbackSpeed.toStringAsFixed(audioProvider.playbackSpeed == 1.0 || audioProvider.playbackSpeed == 2.0 || audioProvider.playbackSpeed == 1.5 ? 1 : 2)}x',
+                                  '⚡ Velocidad ${audioProvider.playbackSpeed.toStringAsFixed(audioProvider.playbackSpeed == 1.0 || audioProvider.playbackSpeed == 2.0 || audioProvider.playbackSpeed == 1.5 ? 1 : 2)}x',
                                   style: TextStyle(
                                     color: audioProvider.playbackSpeed != 1.0
                                         ? Theme.of(context).primaryColor
@@ -725,145 +662,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
             ),
           );
         },
-      ),
-    );
-  }
-
-  void _showDeviceDialog(BuildContext context, AudioProvider provider) {
-    final otherDevices = provider.connectedDevices
-        .where((d) => d['id'] != provider.deviceId)
-        .toList();
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF262626),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
-          children: [
-            Icon(Icons.speaker_group_outlined, color: Colors.greenAccent),
-            SizedBox(width: 10),
-            Text('Salida de Audio', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-          ],
-        ),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Dispositivo actual:',
-                style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 6),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1A1A1A),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.greenAccent.withOpacity(0.4)),
-                ),
-                child: Row(
-                  children: [
-                    Icon(provider.currentDeviceIcon, color: Colors.greenAccent, size: 22),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            provider.currentDeviceName,
-                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                          ),
-                          Text(
-                            provider.isPlaying ? 'Reproduciendo audio aquí' : 'En pausa',
-                            style: const TextStyle(color: Colors.greenAccent, fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Icon(Icons.check_circle, color: Colors.greenAccent, size: 20),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Otros dispositivos activos:',
-                style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 6),
-              if (otherDevices.isEmpty)
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E1E1E),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Text(
-                    'Inicia sesión en tu computadora o en otro celular con tu usuario y contraseña para transferir la música entre ellos.',
-                    style: TextStyle(color: Colors.white54, fontSize: 12, height: 1.4),
-                  ),
-                )
-              else
-                ...otherDevices.map((dev) {
-                  final devName = dev['name'] ?? 'Dispositivo';
-                  final platform = dev['platform'] ?? 'device';
-                  final isComputer = platform == 'web' || platform == 'windows' || platform == 'desktop';
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1E1E1E),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.white12),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(isComputer ? Icons.computer : Icons.smartphone, color: const Color(0xFFB388FF), size: 22),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(devName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
-                              const Text('En línea', style: TextStyle(color: Colors.white38, fontSize: 11)),
-                            ],
-                          ),
-                        ),
-                        ElevatedButton.icon(
-                          onPressed: () {
-                            provider.switchAudioOutput(dev['id']);
-                            Navigator.pop(ctx);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('Transfiriendo reproducción a $devName...'),
-                                backgroundColor: const Color(0xFF7C4DFF),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.play_arrow, size: 16, color: Colors.white),
-                          label: const Text('Pasar aquí', style: TextStyle(fontSize: 12, color: Colors.white)),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF7C4DFF),
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cerrar', style: TextStyle(color: Colors.deepPurpleAccent)),
-          ),
-        ],
       ),
     );
   }

@@ -10,9 +10,9 @@ import 'package:ffmpeg_kit_flutter_audio/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_audio/return_code.dart';
 import 'package:media_scanner/media_scanner.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../services/permission_guard_service.dart';
 
 class DownloadHistoryEntry {
   final String id;
@@ -494,51 +494,52 @@ class DownloaderProvider extends ChangeNotifier {
   static Future<void> initNotificationsStatic() async {
     if (kIsWeb) return;
     if (_initialized) return;
-    
-    if (Platform.isAndroid) {
-      if (await Permission.notification.isDenied) {
-        await Permission.notification.request();
-      }
-    }
 
-    const AndroidInitializationSettings initializationSettingsAndroid = AndroidInitializationSettings('@mipmap/launcher_icon');
-    const InitializationSettings initializationSettings = InitializationSettings(android: initializationSettingsAndroid);
+    try {
+      const AndroidInitializationSettings initializationSettingsAndroid =
+          AndroidInitializationSettings('@mipmap/launcher_icon');
+      const InitializationSettings initializationSettings =
+          InitializationSettings(android: initializationSettingsAndroid);
 
-    await notificationsPlugin.initialize(
-      settings: initializationSettings,
-      onDidReceiveNotificationResponse: (NotificationResponse response) {
-        final actionId = response.actionId;
-        if (actionId != null && actionId.isNotEmpty && onDiscoveryNotificationAction != null) {
-          onDiscoveryNotificationAction!(actionId);
-        }
-      },
-    );
-    _initialized = true;
+      await notificationsPlugin.initialize(
+        settings: initializationSettings,
+        onDidReceiveNotificationResponse: (NotificationResponse response) {
+          final actionId = response.actionId;
+          if (actionId != null && actionId.isNotEmpty && onDiscoveryNotificationAction != null) {
+            onDiscoveryNotificationAction!(actionId);
+          }
+        },
+      );
+      _initialized = true;
+    } catch (_) {}
   }
 
   static Future<void> showDiscoveryLoadingNotification(String title, String body) async {
     if (kIsWeb || !Platform.isAndroid) return;
-    await initNotificationsStatic();
-    const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-      'discovery_channel',
-      'Modo Descubrimiento ✨',
-      channelDescription: 'Recomendaciones inteligentes de música nueva',
-      importance: Importance.low,
-      priority: Priority.low,
-      onlyAlertOnce: true,
-      showProgress: true,
-      indeterminate: true,
-      ongoing: true,
-      autoCancel: false,
-      icon: '@mipmap/launcher_icon',
-    );
-    const NotificationDetails details = NotificationDetails(android: androidDetails);
-    await notificationsPlugin.show(
-      id: discoveryNotificationId,
-      title: title,
-      body: body,
-      notificationDetails: details,
-    );
+    if (!PermissionGuardService.instance.hasNotificationPermission) return;
+    try {
+      await initNotificationsStatic();
+      const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+        'discovery_channel',
+        'Modo Descubrimiento ✨',
+        channelDescription: 'Recomendaciones inteligentes de música nueva',
+        importance: Importance.low,
+        priority: Priority.low,
+        onlyAlertOnce: true,
+        showProgress: true,
+        indeterminate: true,
+        ongoing: true,
+        autoCancel: false,
+        icon: '@mipmap/launcher_icon',
+      );
+      const NotificationDetails details = NotificationDetails(android: androidDetails);
+      await notificationsPlugin.show(
+        id: discoveryNotificationId,
+        title: title,
+        body: body,
+        notificationDetails: details,
+      );
+    } catch (_) {}
   }
 
   static Future<void> showDiscoveryPlayingNotification({
@@ -548,57 +549,60 @@ class DownloaderProvider extends ChangeNotifier {
     bool isSaved = false,
   }) async {
     if (kIsWeb || !Platform.isAndroid) return;
-    await initNotificationsStatic();
+    if (!PermissionGuardService.instance.hasNotificationPermission) return;
+    try {
+      await initNotificationsStatic();
 
-    final List<AndroidNotificationAction> actions = isSaved
-        ? const [
-            AndroidNotificationAction(
-              'discovery_next',
-              '⏭️ Siguiente recomendación',
-              showsUserInterface: false,
-              cancelNotification: false,
-            ),
-          ]
-        : const [
-            AndroidNotificationAction(
-              'discovery_like',
-              '❤️ Me gusta (Guardar)',
-              showsUserInterface: false,
-              cancelNotification: false,
-            ),
-            AndroidNotificationAction(
-              'discovery_dislike',
-              '✕ Quitar',
-              showsUserInterface: false,
-              cancelNotification: false,
-            ),
-          ];
+      final List<AndroidNotificationAction> actions = isSaved
+          ? const [
+              AndroidNotificationAction(
+                'discovery_next',
+                '⏭️ Siguiente recomendación',
+                showsUserInterface: false,
+                cancelNotification: false,
+              ),
+            ]
+          : const [
+              AndroidNotificationAction(
+                'discovery_like',
+                '❤️ Me gusta (Guardar)',
+                showsUserInterface: false,
+                cancelNotification: false,
+              ),
+              AndroidNotificationAction(
+                'discovery_dislike',
+                '✕ Quitar',
+                showsUserInterface: false,
+                cancelNotification: false,
+              ),
+            ];
 
-    final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-      'discovery_channel',
-      'Modo Descubrimiento ✨',
-      channelDescription: 'Recomendaciones inteligentes con botones Me gusta y Quitar',
-      importance: Importance.high,
-      priority: Priority.high,
-      onlyAlertOnce: true,
-      ongoing: !isSaved,
-      autoCancel: isSaved,
-      icon: '@mipmap/launcher_icon',
-      styleInformation: BigTextStyleInformation(
-        isSaved
-            ? '$artist\n✅ Descargada permanentemente en tu Lista de Canciones ($seedInfo)'
-            : '$artist • $seedInfo\nToca "❤️ Me gusta" para guardarla en tu lista o "✕ Quitar" para no volver a recomendarla.',
-        contentTitle: isSaved ? '✅ Guardada: $songTitle' : '✨ Recomendada: $songTitle',
-      ),
-      actions: actions,
-    );
-    final NotificationDetails details = NotificationDetails(android: androidDetails);
-    await notificationsPlugin.show(
-      id: discoveryNotificationId,
-      title: isSaved ? '✅ Guardada: $songTitle' : '✨ Recomendada: $songTitle',
-      body: '$artist • $seedInfo',
-      notificationDetails: details,
-    );
+      final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+        'discovery_channel',
+        'Modo Descubrimiento ✨',
+        channelDescription: 'Recomendaciones inteligentes con botones Me gusta y Quitar',
+        importance: Importance.high,
+        priority: Priority.high,
+        onlyAlertOnce: true,
+        ongoing: !isSaved,
+        autoCancel: isSaved,
+        icon: '@mipmap/launcher_icon',
+        styleInformation: BigTextStyleInformation(
+          isSaved
+              ? '$artist\n✅ Descargada permanentemente en tu Lista de Canciones ($seedInfo)'
+              : '$artist • $seedInfo\nToca "❤️ Me gusta" para guardarla en tu lista o "✕ Quitar" para no volver a recomendarla.',
+          contentTitle: isSaved ? '✅ Guardada: $songTitle' : '✨ Recomendada: $songTitle',
+        ),
+        actions: actions,
+      );
+      final NotificationDetails details = NotificationDetails(android: androidDetails);
+      await notificationsPlugin.show(
+        id: discoveryNotificationId,
+        title: isSaved ? '✅ Guardada: $songTitle' : '✨ Recomendada: $songTitle',
+        body: '$artist • $seedInfo',
+        notificationDetails: details,
+      );
+    } catch (_) {}
   }
 
   static Future<void> cancelDiscoveryNotification() async {
@@ -614,59 +618,71 @@ class DownloaderProvider extends ChangeNotifier {
   }
 
   Future<void> _showProgressNotification(DownloadTask task, int progressPercent, String body) async {
-    AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-      'download_channel',
-      'Descargas Activas',
-      channelDescription: 'Muestra el progreso de tus descargas',
-      importance: Importance.low,
-      priority: Priority.low,
-      onlyAlertOnce: true,
-      showProgress: progressPercent >= 0,
-      maxProgress: 100,
-      progress: progressPercent,
-      icon: '@mipmap/launcher_icon',
-    );
-    NotificationDetails details = NotificationDetails(android: androidDetails);
-    await notificationsPlugin.show(
-      id: task.notifId,
-      title: task.title,
-      body: body,
-      notificationDetails: details,
-    );
+    if (kIsWeb || !Platform.isAndroid) return;
+    if (!PermissionGuardService.instance.hasNotificationPermission) return;
+    try {
+      AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+        'download_channel',
+        'Descargas Activas',
+        channelDescription: 'Muestra el progreso de tus descargas',
+        importance: Importance.low,
+        priority: Priority.low,
+        onlyAlertOnce: true,
+        showProgress: progressPercent >= 0,
+        maxProgress: 100,
+        progress: progressPercent,
+        icon: '@mipmap/launcher_icon',
+      );
+      NotificationDetails details = NotificationDetails(android: androidDetails);
+      await notificationsPlugin.show(
+        id: task.notifId,
+        title: task.title,
+        body: body,
+        notificationDetails: details,
+      );
+    } catch (_) {}
   }
 
   Future<void> _showSuccessNotification(DownloadTask task) async {
-    const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-      'success_channel',
-      'Descargas Completadas',
-      importance: Importance.defaultImportance,
-      priority: Priority.defaultPriority,
-      icon: '@mipmap/launcher_icon',
-    );
-    const NotificationDetails details = NotificationDetails(android: androidDetails);
-    await notificationsPlugin.show(
-      id: task.notifId,
-      title: '✅ ¡Descarga Completada!',
-      body: task.title,
-      notificationDetails: details,
-    );
+    if (kIsWeb || !Platform.isAndroid) return;
+    if (!PermissionGuardService.instance.hasNotificationPermission) return;
+    try {
+      const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+        'success_channel',
+        'Descargas Completadas',
+        importance: Importance.defaultImportance,
+        priority: Priority.defaultPriority,
+        icon: '@mipmap/launcher_icon',
+      );
+      const NotificationDetails details = NotificationDetails(android: androidDetails);
+      await notificationsPlugin.show(
+        id: task.notifId,
+        title: '✅ ¡Descarga Completada!',
+        body: task.title,
+        notificationDetails: details,
+      );
+    } catch (_) {}
   }
 
   Future<void> _showErrorNotification(DownloadTask task) async {
-    const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-      'error_channel',
-      'Errores de Descarga',
-      importance: Importance.high,
-      priority: Priority.high,
-      icon: '@mipmap/launcher_icon',
-    );
-    const NotificationDetails details = NotificationDetails(android: androidDetails);
-    await notificationsPlugin.show(
-      id: task.notifId,
-      title: '❌ Error en la descarga',
-      body: task.title,
-      notificationDetails: details,
-    );
+    if (kIsWeb || !Platform.isAndroid) return;
+    if (!PermissionGuardService.instance.hasNotificationPermission) return;
+    try {
+      const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+        'error_channel',
+        'Errores de Descarga',
+        importance: Importance.high,
+        priority: Priority.high,
+        icon: '@mipmap/launcher_icon',
+      );
+      const NotificationDetails details = NotificationDetails(android: androidDetails);
+      await notificationsPlugin.show(
+        id: task.notifId,
+        title: '❌ Error en la descarga',
+        body: task.title,
+        notificationDetails: details,
+      );
+    } catch (_) {}
   }
 
   Future<void> _showVideoProgressNotification(VideoDownloadJob job, int progressPercent, String body) async {
@@ -798,12 +814,7 @@ class DownloaderProvider extends ChangeNotifier {
 
   Future<String> _getAndroidVideoDirectory() async {
     if (Platform.isAndroid) {
-      if (!await Permission.storage.isGranted) {
-        await Permission.storage.request();
-      }
-      if (!await Permission.manageExternalStorage.isGranted) {
-        await Permission.manageExternalStorage.request();
-      }
+      await PermissionGuardService.instance.ensureStorageWritePermission();
     }
     final moviesDir = Directory('/storage/emulated/0/Movies/NovaMusic');
     try {
@@ -812,11 +823,20 @@ class DownloaderProvider extends ChangeNotifier {
       }
       return moviesDir.path;
     } catch (_) {
-      final dlDir = Directory('/storage/emulated/0/Download/NovaMusic_Videos');
-      if (!await dlDir.exists()) {
-        await dlDir.create(recursive: true);
+      try {
+        final dlDir = Directory('/storage/emulated/0/Download/NovaMusic_Videos');
+        if (!await dlDir.exists()) {
+          await dlDir.create(recursive: true);
+        }
+        return dlDir.path;
+      } catch (_) {
+        final appDir = await getApplicationDocumentsDirectory();
+        final safeDir = Directory('${appDir.path}/NovaMusic_Videos');
+        if (!await safeDir.exists()) {
+          await safeDir.create(recursive: true);
+        }
+        return safeDir.path;
       }
-      return dlDir.path;
     }
   }
 

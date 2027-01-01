@@ -1,6 +1,7 @@
 package com.ajgm1.music.personal_music_app
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -47,7 +48,9 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        createNotificationChannel()
+        try {
+            createNotificationChannel()
+        } catch (_: Exception) {}
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -396,6 +399,39 @@ class MainActivity : AudioServiceActivity() {
                         prefs.edit().remove(key).apply()
                     }
                     result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.ajgm1.music/device_perf").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getDeviceHardwareInfo" -> {
+                    try {
+                        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                        val memInfo = ActivityManager.MemoryInfo()
+                        am.getMemoryInfo(memInfo)
+                        val totalRamMb = (memInfo.totalMem / (1024L * 1024L)).toInt()
+                        val availRamMb = (memInfo.availMem / (1024L * 1024L)).toInt()
+                        val info = mapOf(
+                            "totalRamMb" to totalRamMb,
+                            "availRamMb" to availRamMb,
+                            "isLowRamDevice" to am.isLowRamDevice,
+                            "memoryClassMb" to am.memoryClass,
+                            "cpuCores" to Runtime.getRuntime().availableProcessors(),
+                            "sdkInt" to Build.VERSION.SDK_INT
+                        )
+                        result.success(info)
+                    } catch (e: Exception) {
+                        result.success(mapOf(
+                            "totalRamMb" to 0,
+                            "availRamMb" to 0,
+                            "isLowRamDevice" to false,
+                            "memoryClassMb" to 256,
+                            "cpuCores" to 4,
+                            "sdkInt" to Build.VERSION.SDK_INT
+                        ))
+                    }
                 }
                 else -> result.notImplemented()
             }

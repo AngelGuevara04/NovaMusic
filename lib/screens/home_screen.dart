@@ -1,7 +1,4 @@
 import 'playlists_screen.dart';
-import 'cloud_backup_screen.dart';
-import '../widgets/suggestion_dialog.dart';
-import '../widgets/share_app_dialog.dart';
 import '../widgets/password_dialogs.dart';
 import '../widgets/qr_login_dialogs.dart';
 import '../widgets/festive_snow_overlay.dart';
@@ -9,6 +6,8 @@ import '../widgets/device_output_dialog.dart';
 import '../widgets/song_artwork.dart';
 import '../widgets/queue_sheet.dart';
 import '../services/device_security_service.dart';
+import '../services/performance_service.dart';
+import '../services/permission_guard_service.dart';
 import '../services/updater_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -19,11 +18,9 @@ import '../providers/downloader_provider.dart';
 import '../providers/theme_provider.dart';
 import '../widgets/song_tile.dart';
 import 'player_screen.dart';
-import 'hidden_songs_screen.dart';
 import 'downloader_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'login_screen.dart';
-import 'equalizer_screen.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -49,6 +46,9 @@ class _HomeScreenState extends State<HomeScreen> {
           onProgressUpdate: () => audioProvider.fetchSongs(),
         );
       };
+      if (!kIsWeb && !PermissionGuardService.instance.hasAudioPermission) {
+        audioProvider.checkAndRequestPermissions(context: context);
+      }
       audioProvider.checkAndAutoDownloadMissingSongs();
       UpdaterService.checkAndShowDailyUpdateDialog(context);
     });
@@ -189,20 +189,6 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 18),
               if (!isGuest) ...[
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.cloud_done_outlined, color: Colors.cyanAccent),
-                  title: const Text('Ver mi Copia de Seguridad en la Nube', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Descarga tus canciones o administra tu respaldo', style: TextStyle(color: Colors.white54, fontSize: 12)),
-                  trailing: const Icon(Icons.chevron_right, color: Colors.white38),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (context) => const CloudBackupScreen()),
-                    );
-                  },
-                ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(Icons.visibility_outlined, color: ThemeProvider.accentColor(context)),
@@ -402,14 +388,17 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final themeProvider = Provider.of<ThemeProvider>(context);
+    final perfService = Provider.of<PerformanceService>(context);
+    final permGuard = Provider.of<PermissionGuardService>(context);
     final isChristmas = themeProvider.isChristmasActiveNow;
+    final perfLite = perfService.isPerformanceModeActive;
     final primary = Theme.of(context).primaryColor;
     final accent = ThemeProvider.accentColor(context);
     final secondaryAccent = ThemeProvider.secondaryAccentColor(context);
     final powerSaver = context.select<AudioProvider, bool>((p) => p.powerSaverMode);
 
     return FestiveSnowOverlay(
-      enabled: isChristmas && !powerSaver,
+      enabled: isChristmas && !powerSaver && !perfLite,
       child: Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
@@ -541,15 +530,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     _showSortDialog(context, provider);
                   } else if (result == 'sleep_timer') {
                     _showSleepTimerDialog(context, provider);
-                  } else if (result == 'audio_output') {
-                    showDeviceOutputSwitcherDialog(context);
-                  } else if (result == 'cloud_backup') {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (context) => const CloudBackupScreen()),
-                    );
-                  } else if (result == 'share_app') {
-                    showShareAppDialog(context);
                   } else if (result == 'settings') {
                     Navigator.push(
                       context,
@@ -574,7 +554,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       children: [
                         Icon(
                           Icons.bedtime_outlined,
-                          color: hasTimer ? Colors.amberAccent : Colors.deepPurpleAccent,
+                          color: hasTimer ? Colors.amberAccent : primary,
                           size: 20,
                         ),
                         const SizedBox(width: 12),
@@ -591,37 +571,6 @@ class _HomeScreenState extends State<HomeScreen> {
                       ],
                     ),
                   ),
-                  const PopupMenuItem<String>(
-                    value: 'audio_output',
-                    child: Row(
-                      children: [
-                        Icon(Icons.speaker_group_outlined, color: Colors.greenAccent, size: 20),
-                        SizedBox(width: 12),
-                        Text('Cambiar dispositivo de audio', style: TextStyle(color: Colors.white, fontSize: 14)),
-                      ],
-                    ),
-                  ),
-                  PopupMenuItem<String>(
-                    value: 'cloud_backup',
-                    child: Row(
-                      children: [
-                        Icon(Icons.cloud_done_outlined, color: accent, size: 20),
-                        const SizedBox(width: 12),
-                        const Text('Mi música en la Nube', style: TextStyle(color: Colors.white, fontSize: 14)),
-                      ],
-                    ),
-                  ),
-                  if (!kIsWeb)
-                    const PopupMenuItem<String>(
-                      value: 'share_app',
-                      child: Row(
-                        children: [
-                          Icon(Icons.share_rounded, color: Colors.cyanAccent, size: 20),
-                          SizedBox(width: 12),
-                          Text('Compartir aplicación', style: TextStyle(color: Colors.white, fontSize: 14)),
-                        ],
-                      ),
-                    ),
                   const PopupMenuDivider(),
                   const PopupMenuItem<String>(
                     value: 'settings',
@@ -630,7 +579,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         Icon(Icons.settings_outlined, color: Colors.white, size: 20),
                         SizedBox(width: 12),
                         Text(
-                          'Configuración y más opciones',
+                          'Configuración',
                           style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
                         ),
                       ],
@@ -697,6 +646,43 @@ class _HomeScreenState extends State<HomeScreen> {
           }
 
           if (audioProvider.songs.isEmpty) {
+            if (!kIsWeb && permGuard.hasCheckedOnce && !permGuard.hasAudioPermission) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(28.0),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.folder_off_outlined, size: 70, color: primary),
+                      const SizedBox(height: 16),
+                      const Text(
+                        'Falta permiso para leer tu música',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Algunas actualizaciones de Android desactivan los permisos automáticamente. Concede acceso a Música y Audio para ver tus canciones.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.4),
+                      ),
+                      const SizedBox(height: 20),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: primary,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                        ),
+                        onPressed: () => audioProvider.checkAndRequestPermissions(context: context),
+                        icon: const Icon(Icons.verified_user_outlined),
+                        label: const Text('Conceder permiso ahora', style: TextStyle(fontWeight: FontWeight.bold)),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
             final missingCloud = audioProvider.missingCloudSongs;
             return Center(
               child: SingleChildScrollView(
@@ -888,6 +874,62 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
                 ),
               ),
+              if (!kIsWeb && permGuard.hasCheckedOnce && !permGuard.hasAudioPermission)
+                Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.orangeAccent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.orangeAccent.withValues(alpha: 0.55)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.warning_amber_rounded, color: Colors.orangeAccent, size: 20),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Falta permiso de música/almacenamiento en este dispositivo.',
+                          style: TextStyle(color: Colors.white, fontSize: 12),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => audioProvider.checkAndRequestPermissions(context: context),
+                        child: const Text('Conceder', style: TextStyle(color: Colors.orangeAccent, fontWeight: FontWeight.bold, fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                ),
+              if (perfService.hasAutoNotifyBanner && perfLite)
+                Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Colors.greenAccent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.4)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.speed_rounded, color: Colors.greenAccent, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Modo Rendimiento activo automáticamente (${perfService.autoReason})',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white, fontSize: 11.5),
+                        ),
+                      ),
+                      IconButton(
+                        constraints: const BoxConstraints(),
+                        padding: const EdgeInsets.all(2),
+                        icon: const Icon(Icons.close, color: Colors.white54, size: 16),
+                        onPressed: () => perfService.dismissAutoNotifyBanner(),
+                      ),
+                    ],
+                  ),
+                ),
               if (!audioProvider.isGuest && audioProvider.missingCloudSongs.isNotEmpty)
                 Consumer<DownloaderProvider>(
                   builder: (context, downloader, _) {
@@ -1131,7 +1173,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                     padding: const EdgeInsets.only(bottom: 100),
                     addAutomaticKeepAlives: false,
-                    cacheExtent: 300,
+                    cacheExtent: perfLite ? 100 : 300,
                     itemCount: audioProvider.songs.length,
                     itemBuilder: (context, index) {
                       final song = audioProvider.songs[index];
@@ -1336,17 +1378,6 @@ class MiniPlayer extends StatelessWidget {
                             }
                           },
                         ),
-                      IconButton(
-                        tooltip: 'Cola de reproducción',
-                        icon: Icon(
-                          Icons.queue_music_rounded,
-                          color: audioProvider.hasCustomQueue
-                              ? ThemeProvider.accentColor(context)
-                              : Colors.white70,
-                          size: 22,
-                        ),
-                        onPressed: () => showQueueBottomSheet(context),
-                      ),
                       IconButton(
                         tooltip: 'Cambiar dispositivo de salida (Celular / PC)',
                         icon: Icon(

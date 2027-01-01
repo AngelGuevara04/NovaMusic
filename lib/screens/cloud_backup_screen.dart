@@ -1,11 +1,7 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:on_audio_query/on_audio_query.dart';
 import '../providers/audio_provider.dart';
 import '../providers/downloader_provider.dart';
-import '../widgets/password_dialogs.dart';
-import 'downloader_screen.dart';
 
 class CloudBackupScreen extends StatefulWidget {
   const CloudBackupScreen({Key? key}) : super(key: key);
@@ -15,35 +11,6 @@ class CloudBackupScreen extends StatefulWidget {
 }
 
 class _CloudBackupScreenState extends State<CloudBackupScreen> {
-  String _normalize(String raw) {
-    return raw
-        .toLowerCase()
-        .replaceAll(RegExp(r'\[.*?\]|\(.*?\)', caseSensitive: false), '')
-        .replaceAll(RegExp(r'feat\..*|ft\..*', caseSensitive: false), '')
-        .replaceAll(RegExp(r'official|video|audio|lyrics|en vivo|letra|remastered', caseSensitive: false), '')
-        .replaceAll(RegExp(r'[^a-zA-Z0-9]'), '')
-        .replaceAll('á', 'a')
-        .replaceAll('é', 'e')
-        .replaceAll('í', 'i')
-        .replaceAll('ó', 'o')
-        .replaceAll('ú', 'u')
-        .replaceAll('ñ', 'n')
-        .trim();
-  }
-
-  bool _isSongOnDevice(Map<String, dynamic> cloudItem, List<SongModel> localSongs) {
-    final cTitle = _normalize(cloudItem['title'] ?? '');
-    if (cTitle.isEmpty) return false;
-
-    return localSongs.any((local) {
-      final lTitle = _normalize(local.title);
-      if (lTitle == cTitle) return true;
-      if (cTitle.length >= 6 && lTitle.length >= 6) {
-        if (lTitle.contains(cTitle) || cTitle.contains(lTitle)) return true;
-      }
-      return false;
-    });
-  }
 
   void _confirmOverwriteCloud(BuildContext context, AudioProvider provider) {
     showDialog(
@@ -165,12 +132,6 @@ class _CloudBackupScreenState extends State<CloudBackupScreen> {
                         ],
                       ),
                     ),
-                    if (!audioProvider.isGuest && audioProvider.currentUsername != null)
-                      IconButton(
-                        tooltip: 'Actualizar Contraseña',
-                        icon: const Icon(Icons.lock_reset_rounded, color: Color(0xFFB388FF)),
-                        onPressed: () => showChangePasswordDialog(context, audioProvider.currentUsername!),
-                      ),
                   ],
                 ),
                 const SizedBox(height: 14),

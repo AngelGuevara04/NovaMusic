@@ -2,6 +2,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:on_audio_query/on_audio_query.dart';
+import '../services/performance_service.dart';
+import '../services/permission_guard_service.dart';
 
 class SongArtworkWidget extends StatelessWidget {
   final SongModel song;
@@ -23,7 +25,10 @@ class SongArtworkWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     final ytId = song.getMap['youtube_id']?.toString().trim() ?? '';
     final customArtUrl = song.getMap['custom_art_url']?.toString().trim() ?? '';
-    final int decodePx = (size * 2).round().clamp(64, 512);
+    final perfLite = PerformanceService.instance.isPerformanceModeActive;
+    final int decodePx = perfLite
+        ? (size <= 80 ? 72 : 200)
+        : (size * 2).round().clamp(64, 512);
 
     Widget fallbackWidget() {
       if (customArtUrl.isNotEmpty) {
@@ -53,15 +58,17 @@ class SongArtworkWidget extends StatelessWidget {
     }
 
     Widget content;
-    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS) && !isCloud && !isDiscovery) {
+    final canQueryLocalArtwork =
+        !kIsWeb && (Platform.isAndroid || Platform.isIOS) && !isCloud && !isDiscovery && PermissionGuardService.instance.hasAudioPermission;
+    if (canQueryLocalArtwork) {
       content = QueryArtworkWidget(
         key: ValueKey('art_${song.id}_${song.title}'),
         id: song.id,
         type: ArtworkType.AUDIO,
         artworkWidth: size,
         artworkHeight: size,
-        size: size <= 80 ? 120 : 400,
-        quality: size <= 80 ? 60 : 85,
+        size: perfLite ? (size <= 80 ? 80 : 220) : (size <= 80 ? 120 : 400),
+        quality: perfLite ? 45 : (size <= 80 ? 60 : 85),
         artworkFit: BoxFit.cover,
         keepOldArtwork: true,
         artworkBorder: BorderRadius.circular(borderRadius),

@@ -4,8 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'services/nova_audio_background.dart';
+import 'services/performance_service.dart';
+import 'services/permission_guard_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -17,9 +18,20 @@ import 'screens/login_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Limitar caché de imágenes en RAM para evitar sobrecalentamiento/OOM en gama baja
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 40 * 1024 * 1024;
-  PaintingBinding.instance.imageCache.maximumSize = 200;
+
+  // Escudo global contra cierres inesperados por excepciones de permisos o plugins en segundo plano
+  FlutterError.onError = (FlutterErrorDetails details) {
+    FlutterError.presentError(details);
+    debugPrint('NovaMusic FlutterError: ${details.exceptionAsString()}');
+  };
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    debugPrint('NovaMusic PlatformError atrapado (sin cerrar app): $error');
+    return true;
+  };
+
+  // Detectar hardware (RAM/núcleos/Low-RAM) y configurar límites de caché antes de dibujar la UI
+  await PerformanceService.instance.init();
+  await PermissionGuardService.instance.refreshStatusesSilently();
   
   await Supabase.initialize(
     url: 'https://pqvlwcqfjqrukgvwfhnh.supabase.co',
@@ -69,6 +81,8 @@ Future<void> main() async {
   runApp(
     MultiProvider(
       providers: [
+        ChangeNotifierProvider.value(value: PerformanceService.instance),
+        ChangeNotifierProvider.value(value: PermissionGuardService.instance),
         ChangeNotifierProvider(create: (_) => AudioProvider()),
         ChangeNotifierProvider(create: (_) => DownloaderProvider()),
         ChangeNotifierProvider(create: (_) => ThemeProvider()),

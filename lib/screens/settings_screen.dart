@@ -1,13 +1,13 @@
 import '../widgets/suggestion_dialog.dart';
 import '../widgets/share_app_dialog.dart';
-import '../widgets/password_dialogs.dart';
-import '../widgets/qr_login_dialogs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/audio_provider.dart';
 import '../providers/theme_provider.dart';
+import '../services/performance_service.dart';
+import '../services/permission_guard_service.dart';
 import '../services/updater_service.dart';
 import 'cloud_backup_screen.dart';
 import 'hidden_songs_screen.dart';
@@ -157,6 +157,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final primaryColor = Theme.of(context).primaryColor;
     final audioProvider = Provider.of<AudioProvider>(context);
     final themeProvider = Provider.of<ThemeProvider>(context);
+    final perfService = Provider.of<PerformanceService>(context);
+    final permGuard = Provider.of<PermissionGuardService>(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = Theme.of(context).cardColor;
     final onSurface = Theme.of(context).colorScheme.onSurface;
@@ -176,7 +178,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           : ListView(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               children: [
-                _buildSectionHeader('APARIENCIA Y ENERGÍA'),
+                _buildSectionHeader('APARIENCIA Y RENDIMIENTO'),
                 Card(
                   color: cardBg,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -266,6 +268,92 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         value: audioProvider.powerSaverMode,
                         activeThumbColor: Colors.greenAccent,
                         onChanged: (val) => audioProvider.setPowerSaverMode(val),
+                      ),
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.speed_rounded,
+                                  color: perfService.isPerformanceModeActive ? Colors.greenAccent : primaryColor,
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    'Modo Rendimiento (Gama Baja)',
+                                    style: TextStyle(color: onSurface, fontWeight: FontWeight.w600, fontSize: 15),
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: (perfService.isPerformanceModeActive ? Colors.greenAccent : Colors.white24)
+                                        .withValues(alpha: 0.18),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    perfService.isPerformanceModeActive ? 'ACTIVO' : 'NORMAL',
+                                    style: TextStyle(
+                                      color: perfService.isPerformanceModeActive
+                                          ? Colors.greenAccent
+                                          : onSurface.withValues(alpha: 0.7),
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              '${perfService.hardwareSummary}\nCarga UI: ${perfService.loadStatusLabel}',
+                              style: TextStyle(color: onSurface.withValues(alpha: 0.68), fontSize: 11.5, height: 1.35),
+                            ),
+                            if (perfService.autoTriggered && perfService.autoReason.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                '⚡ ${perfService.autoReason}',
+                                style: const TextStyle(color: Colors.amberAccent, fontSize: 11.5, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                for (final opt in const [
+                                  ('auto', 'Automático'),
+                                  ('on', 'Activado'),
+                                  ('off', 'Desactivado'),
+                                ])
+                                  Expanded(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                                      child: ChoiceChip(
+                                        label: Text(opt.$2, style: const TextStyle(fontSize: 11.5)),
+                                        selected: perfService.userMode == opt.$1,
+                                        selectedColor: primaryColor,
+                                        backgroundColor: isDark ? const Color(0xFF2A2A2A) : const Color(0xFFECEAF4),
+                                        labelStyle: TextStyle(
+                                          color: perfService.userMode == opt.$1 ? Colors.white : onSurface,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                        onSelected: (_) => perfService.setUserMode(opt.$1),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Limita animaciones, caché de portadas, crossfade y descargas en segundo plano para dejar solo lo esencial.',
+                              style: TextStyle(color: onSurface.withValues(alpha: 0.58), fontSize: 11.5),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -450,6 +538,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           },
                         ),
                       ],
+                      if (!kIsWeb) ...[
+                        const Divider(color: Colors.white12, height: 1),
+                        ListTile(
+                          leading: Icon(
+                            permGuard.hasAudioPermission
+                                ? Icons.verified_user_outlined
+                                : Icons.warning_amber_rounded,
+                            color: permGuard.hasAudioPermission ? Colors.greenAccent : Colors.orangeAccent,
+                          ),
+                          title: Text(
+                            'Permisos de la aplicación',
+                            style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text(
+                            permGuard.hasAudioPermission
+                                ? 'Permiso de música activo • Toca para revisar todos'
+                                : 'Falta permiso de música/almacenamiento • Toca para conceder',
+                            style: TextStyle(
+                              color: permGuard.hasAudioPermission
+                                  ? onSurface.withValues(alpha: 0.72)
+                                  : Colors.orangeAccent,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                          trailing: Icon(Icons.chevron_right, color: onSurface.withValues(alpha: 0.38)),
+                          onTap: () async {
+                            await permGuard.requestAllAppPermissionsInteractive(context);
+                            if (permGuard.hasAudioPermission && context.mounted) {
+                              await audioProvider.fetchSongs();
+                            }
+                          },
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -563,72 +684,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 22),
-                _buildSectionHeader('CUENTA Y SEGURIDAD'),
-                Card(
-                  color: cardBg,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  child: Column(
-                    children: [
-                      if (_currentUsername.isNotEmpty) ...[
-                        ListTile(
-                          leading: Icon(Icons.visibility_outlined, color: ThemeProvider.accentColor(context)),
-                          title: Text(
-                            'Ver mi Contraseña (@$_currentUsername)',
-                            style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
-                          ),
-                          subtitle: Text(
-                            'Requiere verificar tu huella, rostro o PIN del dispositivo',
-                            style: TextStyle(color: onSurface.withValues(alpha: 0.7), fontSize: 13),
-                          ),
-                          trailing: Icon(Icons.chevron_right, color: onSurface.withValues(alpha: 0.38)),
-                          onTap: () => showViewSavedPasswordDialog(context, _currentUsername),
-                        ),
-                        const Divider(color: Colors.white12, height: 1),
-                        ListTile(
-                          leading: Icon(Icons.qr_code_scanner_rounded, color: ThemeProvider.secondaryAccentColor(context)),
-                          title: Text(
-                            'Vincular otro dispositivo (QR)',
-                            style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
-                          ),
-                          subtitle: Text(
-                            'Inicia sesión en tu PC u otro celular escaneando su QR o código',
-                            style: TextStyle(color: onSurface.withValues(alpha: 0.7), fontSize: 13),
-                          ),
-                          trailing: Icon(Icons.chevron_right, color: onSurface.withValues(alpha: 0.38)),
-                          onTap: () => showAuthorizeDeviceQrDialog(context, _currentUsername),
-                        ),
-                        const Divider(color: Colors.white12, height: 1),
-                      ],
-                      ListTile(
-                        leading: Icon(Icons.lock_reset_rounded, color: primaryColor),
-                        title: Text(
-                          _currentUsername.isNotEmpty
-                              ? 'Cambiar Contraseña (@$_currentUsername)'
-                              : 'Iniciar Sesión / Crear Cuenta',
-                          style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
-                        ),
-                        subtitle: Text(
-                          _currentUsername.isNotEmpty
-                              ? 'Actualiza tu contraseña o tu PIN de recuperación'
-                              : 'Inicia sesión para respaldar tus canciones en la nube',
-                          style: TextStyle(color: onSurface.withValues(alpha: 0.7), fontSize: 13),
-                        ),
-                        trailing: Icon(Icons.chevron_right, color: onSurface.withValues(alpha: 0.38)),
-                        onTap: () {
-                          if (_currentUsername.isNotEmpty) {
-                            showChangePasswordDialog(context, _currentUsername);
-                          } else {
-                            Navigator.pushReplacement(
-                              context,
-                              MaterialPageRoute(builder: (context) => const LoginScreen()),
-                            );
-                          }
-                        },
+                if (_currentUsername.isEmpty) ...[
+                  const SizedBox(height: 22),
+                  _buildSectionHeader('CUENTA'),
+                  Card(
+                    color: cardBg,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    child: ListTile(
+                      leading: Icon(Icons.login_rounded, color: primaryColor),
+                      title: Text(
+                        'Iniciar Sesión / Crear Cuenta',
+                        style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
                       ),
-                    ],
+                      subtitle: Text(
+                        'Inicia sesión para respaldar tus canciones en la nube',
+                        style: TextStyle(color: onSurface.withValues(alpha: 0.7), fontSize: 13),
+                      ),
+                      trailing: Icon(Icons.chevron_right, color: onSurface.withValues(alpha: 0.38)),
+                      onTap: () {
+                        Navigator.pushReplacement(
+                          context,
+                          MaterialPageRoute(builder: (context) => const LoginScreen()),
+                        );
+                      },
+                    ),
                   ),
-                ),
+                ],
                 const SizedBox(height: 24),
               ],
             ),
