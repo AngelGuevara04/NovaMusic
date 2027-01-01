@@ -391,6 +391,49 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 ),
                               ),
                             ),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: () => showQueueBottomSheet(context),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: provider.hasCustomQueue
+                                      ? Theme.of(context).primaryColor.withValues(alpha: 0.2)
+                                      : Colors.white10,
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(
+                                    color: provider.hasCustomQueue
+                                        ? Theme.of(context).primaryColor.withValues(alpha: 0.65)
+                                        : Colors.white24,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.queue_music_rounded,
+                                      color: provider.hasCustomQueue
+                                          ? ThemeProvider.accentColor(context)
+                                          : Colors.white70,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      provider.hasCustomQueue
+                                          ? 'Cola (${provider.upNextQueue.length})'
+                                          : 'Cola',
+                                      style: TextStyle(
+                                        color: provider.hasCustomQueue
+                                            ? ThemeProvider.accentColor(context)
+                                            : Colors.white70,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                             if (isCloud)
                               InkWell(
                                 borderRadius: BorderRadius.circular(20),

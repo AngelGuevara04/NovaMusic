@@ -1918,7 +1918,7 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
               final bool songReachedEnd = enoughTimeSinceSwitch &&
                   _totalDuration > const Duration(seconds: 10) &&
                   _currentPosition >= (_totalDuration - const Duration(seconds: 3));
-              if (_playbackMode == 'smart_shuffle' &&
+              if ((_playbackMode == 'smart_shuffle' || _upNextQueue.isNotEmpty) &&
                   !_isSwitchingTrack &&
                   !_isAutoAdvancing &&
                   !_isLoadingDiscovery &&
@@ -1928,12 +1928,17 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
                   matchedSong.id != _activeLocalSongId &&
                   songReachedEnd) {
                 final int triggerSeq = _playRequestSeq;
+                final bool hasManualQueue = _upNextQueue.isNotEmpty;
                 _activeLocalSongId = null;
                 _isAutoAdvancing = true;
                 Future.microtask(() async {
                   try {
                     if (triggerSeq != _playRequestSeq || _isSwitchingTrack) return;
-                    await playNextDiscoverySong();
+                    if (hasManualQueue) {
+                      await nextSong(forceLocal: true);
+                    } else {
+                      await playNextDiscoverySong();
+                    }
                   } finally {
                     _isAutoAdvancing = false;
                   }
@@ -2878,10 +2883,9 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
 
     _isSwitchingTrack = true;
     try {
-      if (_playbackMode == 'smart_shuffle') {
-        // En Modo Descubrimiento / Aleatorio Inteligente reproducir la canción local como pista única.
-        // Así ExoPlayer NUNCA cambia de índice antes de tiempo ni dispara currentIndexStream a media canción:
-        // solo avanza al descubrimiento cuando la canción actual termina de verdad (ProcessingState.completed).
+      if (_playbackMode == 'smart_shuffle' || _upNextQueue.isNotEmpty) {
+        // En Modo Descubrimiento o cuando hay Cola personalizada reproducir la canción local como pista única.
+        // Así ExoPlayer NUNCA cambia de índice antes de tiempo y respeta exactamente el orden de la cola.
         _isSingleTrackSource = true;
         _playlist = null;
         _needsPlaylistRebuild = true;
@@ -4273,16 +4277,61 @@ class AudioProvider with ChangeNotifier, WidgetsBindingObserver {
       startIdx = currentList.indexWhere((s) => s.id == curId);
     }
     final out = <SongModel>[];
-    final maxCount = currentList.length > 16 ? 15 : currentList.length;
+    final maxCount = currentList.length > 36 ? 35 : currentList.length;
     for (int step = 1; step <= maxCount; step++) {
       final idx = (startIdx + step) % currentList.length;
       final candidate = currentList[idx];
       if (curId != null && candidate.id == curId) continue;
       if (out.any((e) => e.id == candidate.id)) continue;
       out.add(candidate);
-      if (out.length >= 15) break;
+      if (out.length >= 35) break;
     }
     return out;
+  }
+
+  /// Lista unificada y visible de la cola de reproducción:
+  /// muestra primero las canciones personalizadas/reordenadas y completa con las próximas de tu lista.
+  List<SongModel> get fullUpcomingQueue {
+    if (_upNextQueue.isNotEmpty) {
+      return List.unmodifiable(_upNextQueue);
+    }
+    return List.unmodifiable(upcomingAutoSongs);
+  }
+
+  bool get hasCustomQueue => _upNextQueue.isNotEmpty;
+
+  void _ensureQueueMaterialized() {
+    if (_upNextQueue.isEmpty) {
+      _upNextQueue.addAll(upcomingAutoSongs);
+    }
+  }
+
+  void reorderFullQueue(int oldIndex, int newIndex) {
+    _ensureQueueMaterialized();
+    if (oldIndex < 0 || oldIndex >= _upNextQueue.length) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (newIndex < 0 || newIndex >= _upNextQueue.length) return;
+    final item = _upNextQueue.removeAt(oldIndex);
+    _upNextQueue.insert(newIndex, item);
+    notifyListeners();
+  }
+
+  void removeFromFullQueue(int index) {
+    _ensureQueueMaterialized();
+    if (index < 0 || index >= _upNextQueue.length) return;
+    _upNextQueue.removeAt(index);
+    notifyListeners();
+  }
+
+  Future<void> playFromFullQueue(int index) async {
+    final currentQueue = fullUpcomingQueue;
+    if (index < 0 || index >= currentQueue.length) return;
+    final target = currentQueue[index];
+    if (_upNextQueue.isNotEmpty && index < _upNextQueue.length) {
+      _upNextQueue.removeAt(index);
+      notifyListeners();
+    }
+    await playSongObject(target);
   }
 
   // ===========================================================================

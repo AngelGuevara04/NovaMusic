@@ -26,7 +26,7 @@ class ReleaseInfo {
 }
 
 class UpdaterService {
-  static const String currentVersion = '1.0.0+59';
+  static const String currentVersion = '1.0.0+60';
   static const String repoOwner = 'AngelGuevara04';
   static const String repoName = 'NovaMusic';
   static const String latestReleaseUrl = 'https://github.com/$repoOwner/$repoName/releases/latest';

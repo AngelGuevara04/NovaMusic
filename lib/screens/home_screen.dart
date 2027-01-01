@@ -854,7 +854,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                             const SizedBox(width: 8),
                             ActionChip(
-                              avatar: Icon(Icons.queue_music, color: accent, size: 16),
+                              avatar: Icon(Icons.playlist_play_rounded, color: accent, size: 17),
                               label: Text('Listas (${audioProvider.playlists.length})'),
                               backgroundColor: Theme.of(context).cardColor,
                               side: BorderSide.none,
@@ -865,6 +865,19 @@ class _HomeScreenState extends State<HomeScreen> {
                                   MaterialPageRoute(builder: (context) => const PlaylistsScreen()),
                                 );
                               },
+                            ),
+                            const SizedBox(width: 8),
+                            ActionChip(
+                              avatar: Icon(Icons.queue_music_rounded, color: secondaryAccent, size: 16),
+                              label: Text(
+                                audioProvider.hasCustomQueue
+                                    ? 'Cola (${audioProvider.upNextQueue.length})'
+                                    : 'Cola',
+                              ),
+                              backgroundColor: Theme.of(context).cardColor,
+                              side: BorderSide.none,
+                              labelStyle: const TextStyle(color: Colors.white, fontSize: 12),
+                              onPressed: () => showQueueBottomSheet(context),
                             ),
                           ],
                         ),
@@ -1323,6 +1336,17 @@ class MiniPlayer extends StatelessWidget {
                             }
                           },
                         ),
+                      IconButton(
+                        tooltip: 'Cola de reproducción',
+                        icon: Icon(
+                          Icons.queue_music_rounded,
+                          color: audioProvider.hasCustomQueue
+                              ? ThemeProvider.accentColor(context)
+                              : Colors.white70,
+                          size: 22,
+                        ),
+                        onPressed: () => showQueueBottomSheet(context),
+                      ),
                       IconButton(
                         tooltip: 'Cambiar dispositivo de salida (Celular / PC)',
                         icon: Icon(
